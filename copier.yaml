@@ -5,11 +5,11 @@ _subdirectory: .
 # Read `app_name` from calling cwd path
 app_name:
   type: str
-  default: "{{ copier_answers['_copier_conf']['project_path'] | path.basename }}"
+  default: "{{ _copier_conf.dst_path | realpath | basename }}"
 
 project_name:
   type: str
-  default: "My Awesome App Name"
+  default: "{{ app_name }}"
   help: "Human-readable name of your project (used in README, etc.)"
 
 project_slug:
@@ -76,6 +76,7 @@ alpine_version:
   help: "Alpine Linux version (only relevant for alpine variant)"
 
 _tasks:
+  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/scaffold_new_app.py\" {{ app_name }} \"{{ project_name }}\" \"{{ author_name }}\""
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/patch_commands_init_py.py\" {{ app_name }} \"{{ _copier_conf.src_path }}\""
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/patch_hooks_py.py\" {{ app_name }}"
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/update_feature_skips.py\" \"{{ _copier_conf.dst_path }}\" \"{{ _copier_conf.src_path }}/copier_features.yml\""
@@ -83,6 +84,7 @@ _tasks:
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/move_copier_answers.py\" \"{{ _copier_conf.dst_path }}\""
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/init_dev_stage.py\" \"{{ _copier_conf.dst_path }}\" {{ image_prefix }} {{ default_dbms }}"
   - "python3 \"{{ _copier_conf.src_path }}/ops/copier/gen_dockerfiles.py\" \"{{ _copier_conf.dst_path }}\" {{ default_variant }}"
+  - "find . -name '*.sh' -exec chmod +x {} + && chmod +x ops/scripts/devcontainer/init_env_files 2>/dev/null || true"
 
 _skip_if_exists:
   - "{{ app_name }}/commands/__init__.py"

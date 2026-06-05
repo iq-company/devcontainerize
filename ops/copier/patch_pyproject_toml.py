@@ -9,6 +9,7 @@ This script modifies an existing pyproject.toml to:
 Usage: python3 patch_pyproject_toml.py <project_root> <feature_image_creation> [frappe_branch]
 """
 
+import os
 import subprocess
 import sys
 import re
@@ -79,41 +80,88 @@ packages = []
 """
 
 
+def _ensure_venv(project_root: Path) -> Path | None:
+    """Ensure env/ venv exists; create if needed. Returns venv bin dir or None."""
+    venv_dir = project_root / "env"
+    venv_bin = venv_dir / "bin"
+    venv_pip = venv_bin / "pip"
+
+    if venv_pip.exists():
+        return venv_bin
+
+    if not venv_dir.exists():
+        print("  Creating Python venv (env/) ...")
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(venv_dir)],
+                check=True, capture_output=True,
+            )
+        except Exception as e:
+            print(f"  ✗ Could not create venv: {e}")
+            return None
+
+    if venv_pip.exists():
+        return venv_bin
+    return None
+
+
 def run_pip_install(project_root: Path) -> bool:
     """Run pip install -e '.[dev]' and return success status."""
     print("\n" + "=" * 60)
     print("Installing dev dependencies (including baker-cli)...")
     print("=" * 60)
 
+    venv_bin = _ensure_venv(project_root)
+    if not venv_bin:
+        print("✗ No venv available")
+        print("\nPlease run manually:")
+        print(f"  cd {project_root}")
+        print("  python3 -m venv env && source env/bin/activate")
+        print("  pip install -e '.[dev]'")
+        return False
+
+    pip = str(venv_bin / "pip")
+
     try:
         result = subprocess.run(
-            ["pip", "install", "-e", ".[dev]"],
+            [pip, "install", "-e", ".[dev]"],
             cwd=project_root,
             capture_output=True,
-            text=True
+            text=True,
         )
 
         if result.returncode == 0:
             print("✓ Successfully installed dev dependencies")
-            print("\nYou can now use baker-cli:")
-            print("  baker plan              # Show build plan")
-            print("  baker build --targets dev  # Build dev image")
-            return True
         else:
             print(f"✗ pip install failed (exit code {result.returncode})")
             if result.stderr:
                 print(f"Error: {result.stderr[:500]}")
-            print("\nPlease run manually:")
-            print(f"  cd {project_root}")
-            print("  pip install -e '.[dev]'")
             return False
 
     except FileNotFoundError:
-        print("✗ pip not found in PATH")
-        print("\nPlease run manually:")
-        print(f"  cd {project_root}")
-        print("  pip install -e '.[dev]'")
+        print("✗ pip not found")
         return False
+
+    # Install ops CLI wrapper via install_ops.sh
+    install_script = project_root / "ops" / "scripts" / "install_ops.sh"
+    ops_wrapper = venv_bin / "ops"
+    if install_script.exists() and not ops_wrapper.exists():
+        try:
+            env = {
+                **os.environ,
+                "VIRTUAL_ENV": str(venv_bin.parent),
+                "PATH": f"{venv_bin}:{os.environ.get('PATH', '')}",
+            }
+            subprocess.run(
+                ["bash", str(install_script), "--build"],
+                check=True, capture_output=True, env=env,
+            )
+            print("✓ ops CLI installed into env/")
+        except Exception as e:
+            print(f"⚠ Could not install ops CLI: {e}")
+            print(f"  Run manually: bash {install_script} --build")
+
+    return True
 
 
 def patch_pyproject(project_root: Path) -> bool:

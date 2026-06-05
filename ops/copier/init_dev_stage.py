@@ -54,30 +54,55 @@ def main():
     # Print next steps
     image_name = f"{image_prefix}-dev"
 
+    # Detect if a venv with ops CLI is already set up
+    venv_ops = dst_path / "env" / "bin" / "ops"
+    has_ops = venv_ops.exists()
+
     print("\n" + "=" * 60)
-    print("🎉 Template setup complete!")
+    print("Template setup complete!")
     print("=" * 60)
-    print(f"""
-Next steps to start developing:
 
-1. Build the dev image (required before first start):
+    if has_ops:
+        print(f"""
+Next steps:
 
-   bench ops stage build dev
+  1. Generate Dockerfiles and build the dev image:
 
-   This creates the Docker image '{image_name}' with Frappe
-   and your app pre-installed.
+     ops dockerfile create
+     ops build -t dev
 
-2. Start the devcontainer:
+  2. Start the devcontainer:
 
-   - Open this folder in VS Code
-   - Click "Reopen in Container" when prompted (if not prompted, use F1 and begin typing "Dev Container: Reopen Folder in Container" and choose it)
+     Open this folder in VS Code → "Reopen in Container"
+""")
+    else:
+        print(f"""
+Next steps:
 
-3. (Optional) Configure a registry for team sharing:
+  1. Set up the ops CLI (one-time):
 
-   Edit ops/build/stages.yml and set:
-     image: ghcr.io/your-org/your-repo/{image_name}:latest
+     python3 -m venv env
+     source env/bin/activate
+     bash ops/scripts/install_ops.sh --build
 
-   Then team members can pull instead of building.
+  2. Generate Dockerfiles and build the dev image:
+
+     ops dockerfile create
+     ops build -t dev
+
+     This creates the Docker image '{image_name}' with Frappe
+     and your app pre-installed.
+
+  3. Start the devcontainer:
+
+     Open this folder in VS Code → "Reopen in Container"
+
+  (Optional) Configure a registry for team sharing:
+
+     Edit ops/build/stages.yml and set:
+       image: ghcr.io/your-org/your-repo/{image_name}:latest
+
+     Then team members can pull instead of building.
 """)
 
 

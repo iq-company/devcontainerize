@@ -30,18 +30,27 @@ pipx install copier
 pip install copier
 ```
 
-### 2. Create a new project
+### 2a. Existing App
 
 ```bash
-# Navigate to your app directory
-cd ~/apps/my_frappe_app
+# Navigate to your existing app directory
+cd ~/apps/my_app_name
 
-# Run copier
+# Run copier — it detects the existing app and only adds ops infrastructure
 copier copy gh:iq-company/devcontainerize . --trust
-
-# Or with predefined answers
-copier copy gh:iq-company/devcontainerize . --data-file=copier-answers.yml --trust
 ```
+
+### 2b. New App from Scratch
+
+```bash
+# Create an empty directory and run copier
+mkdir my_new_app && cd my_new_app
+copier copy gh:iq-company/devcontainerize . --trust
+```
+
+A minimal Frappe app scaffold (`__init__.py`, `hooks.py`, `pyproject.toml`, etc.)
+is created automatically when no existing app is detected.
+On subsequent `copier update` runs, the scaffold step is skipped.
 
 ### 3. Build and run
 
