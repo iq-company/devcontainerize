@@ -8,12 +8,16 @@
 # DO NOT EDIT - regenerate with: bench ops dockerfile update -t base
 # =============================================================================
 
-ARG PYTHON_VERSION={{ defaults.python_version }}
+# Base image is resolved (variant-dependent) at generation time into a single
+# parameter. Override at build time via --build-arg BASE_IMAGE_SOURCE=... or the
+# BASE_IMAGE_SOURCE env var (wired through build-settings.yml). An empty value
+# falls back to the variant default baked in below.
 {% if base_variant == "alpine" %}
-FROM python:${PYTHON_VERSION}-alpine{{ defaults.alpine_version }}
+ARG BASE_IMAGE_SOURCE
+FROM ${BASE_IMAGE_SOURCE:-python:{{ defaults.python_version }}-alpine{{ defaults.alpine_version }}}
 {% else %}
-ARG DEBIAN_BASE={{ defaults.debian_base }}
-FROM python:${PYTHON_VERSION}-slim-${DEBIAN_BASE}
+ARG BASE_IMAGE_SOURCE
+FROM ${BASE_IMAGE_SOURCE:-python:{{ defaults.python_version }}-slim-{{ defaults.debian_base }}}
 {% endif %}
 
 ARG IMAGE_USER={{ defaults.image_user }}

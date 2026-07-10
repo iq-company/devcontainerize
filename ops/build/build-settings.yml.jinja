@@ -73,6 +73,10 @@ targets:
       - ops/build/resources/gunicorn/gunicorn.conf.py
     image: {{ image_prefix }}-base
     latest: true
+    build_args:
+      # Optional override of the upstream base image. When empty (default), the
+      # variant default baked into Dockerfile.base is used via ${...:-default}.
+      BASE_IMAGE_SOURCE: ${env("BASE_IMAGE_SOURCE","")}
 
   builder:
     context: .
