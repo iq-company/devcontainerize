@@ -48,9 +48,6 @@ USER root
 # (needed if base was built with different UID/GID)
 RUN chown -R ${IMAGE_USER}:${IMAGE_GROUP} /etc/nginx /var/log/nginx /run/nginx /var/lib/nginx /templates 2>/dev/null || true
 
-RUN find /home/${IMAGE_USER}/bench/sites_assets/ -type d -print0 | xargs -0 -r chmod 775 ; \
-    find /home/${IMAGE_USER}/bench/sites_assets/ -type f -print0 | xargs -0 -r chmod 644
-
 # --- Remove unnecessary files to reduce image size ---
 {{ recipe("cleanup_release") }}
 
