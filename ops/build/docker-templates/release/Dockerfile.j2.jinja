@@ -34,6 +34,8 @@ WORKDIR /home/${IMAGE_USER}/bench
 # Run app-specific cleanup tasks defined in hooks
 RUN PYTHON_PATH=/home/${IMAGE_USER}/bench/apps python apps/{{ defaults.app_name }}/ops/build/resources/call_root_iq_release_dist.py
 
+USER ${IMAGE_USER}
+
 # Stage 2: Final stage with only cleaned files
 FROM ${BASE_IMAGE_SOURCE:-{{ defaults.image_prefix }}-base} AS final
 
@@ -93,3 +95,4 @@ VOLUME [ \
     "/home/${IMAGE_USER}/bench/sites" \
     ]
 {% endraw %}
+
