@@ -8,6 +8,13 @@ platforms: ["linux/amd64"]
 push: false
 check: auto  # auto|local|remote
 
+# Env files merged into env() resolution at build time (process/CI env still wins).
+# Lets ops/env/* drive build args (e.g. BASE_IMAGE_SOURCE) without depending on the devcontainer's compose merge.
+# The stage file is selected via STAGE_NAME (set by `bench ops stage build`); missing files are skipped silently.
+env_files:
+  - ops/env/.env
+  - ops/env/.env.${env("STAGE_NAME")}
+
 # Hash settings
 hash:
   tag_length: 8
@@ -73,6 +80,10 @@ targets:
       - ops/build/resources/gunicorn/gunicorn.conf.py
     image: {{ image_prefix }}-base
     latest: true
+    build_args:
+      # Optional override of the upstream base image. When empty (default), the
+      # variant default baked into Dockerfile.base is used via ${...:-default}.
+      BASE_IMAGE_SOURCE: ${env("BASE_IMAGE_SOURCE","")}
 
   builder:
     context: .

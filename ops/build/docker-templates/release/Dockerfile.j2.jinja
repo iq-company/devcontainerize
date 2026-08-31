@@ -34,6 +34,8 @@ WORKDIR /home/${IMAGE_USER}/bench
 # Run app-specific cleanup tasks defined in hooks
 RUN PYTHON_PATH=/home/${IMAGE_USER}/bench/apps python apps/{{ defaults.app_name }}/ops/build/resources/call_root_iq_release_dist.py
 
+USER ${IMAGE_USER}
+
 # Stage 2: Final stage with only cleaned files
 FROM ${BASE_IMAGE_SOURCE:-{{ defaults.image_prefix }}-base} AS final
 
@@ -45,9 +47,6 @@ USER root
 # Nginx dirs are created in base image - just ensure permissions for this user
 # (needed if base was built with different UID/GID)
 RUN chown -R ${IMAGE_USER}:${IMAGE_GROUP} /etc/nginx /var/log/nginx /run/nginx /var/lib/nginx /templates 2>/dev/null || true
-
-RUN find /home/${IMAGE_USER}/bench/sites_assets/ -type d -print0 | xargs -0 -r chmod 775 ; \
-    find /home/${IMAGE_USER}/bench/sites_assets/ -type f -print0 | xargs -0 -r chmod 644
 
 # --- Remove unnecessary files to reduce image size ---
 {{ recipe("cleanup_release") }}
@@ -93,3 +92,4 @@ VOLUME [ \
     "/home/${IMAGE_USER}/bench/sites" \
     ]
 {% endraw %}
+

@@ -1,0 +1,269 @@
+"""PostgreSQL site management commands for Frappe bench.
+
+Provides `new-pg-site`, `remove-pg-site-credentials`, and `pg-migrate`
+with proper schema isolation, DDL/non-DDL user separation, and rollback support.
+"""
+
+import traceback
+import sys
+from getpass import getpass
+
+import click
+
+import frappe
+from frappe.commands import pass_context
+from frappe.utils import CallbackManager
+
+from {{ app_name }}.commands.pg_site_credentials import PostgresSiteGredentials
+
+
+@click.command('new-pg-site')
+@click.argument("site")
+@click.option("--db-name", help="Database name")
+@click.option("--db-schema-name", help="Schema name (default: public)")
+@click.option("--db-root-username", help="PostgreSQL super user (default: postgres)")
+@click.option("--db-root-password", help="Password for the root user")
+@click.option("--db-host", help="Database Host")
+@click.option("--db-port", type=int, help="Database Port")
+@click.option("--db-user", help="App-level database user")
+@click.option("--db-user-password", help="Password for the db user", default=None)
+@click.option("--admin-password", help="Administrator password for new site", default=None)
+@click.option("--verbose", is_flag=True, default=False, help="Verbose")
+@click.option("--force", help="Force restore if site/database already exists", is_flag=True, default=False)
+@click.option("--source-sql", "--source_sql", help="Initiate database with a SQL file")
+@click.option("--install-app", multiple=True, help="Install app after installation")
+@click.option("--set-default", is_flag=True, default=False, help="Set the new site as default site")
+@click.option("--db-user-with-ddl-permission", is_flag=True, help="Grant full DDL permissions to the db user", default=False)
+@click.option("--auto-rollback", is_flag=True, default=False, help="Auto rollback on error")
+def new_pg_site(
+	site,
+	db_name=None,
+	db_schema_name='public',
+	db_root_username='postgres',
+	db_root_password=None,
+	db_host=None,
+	db_port=None,
+	db_user=None,
+	db_user_password=None,
+	admin_password=None,
+	verbose=False,
+	force=None,
+	source_sql=None,
+	install_app=None,
+	set_default=False,
+	db_user_with_ddl_permission=True,
+	auto_rollback=False,):
+	"Create a new site on a postgres database with schema definition"
+	from frappe.installer import _new_site
+
+	frappe.init(site=site, new_site=True)
+
+	rollback_callback = CallbackManager()
+	pg_credentials = PostgresSiteGredentials(frappe.conf, db_name, db_schema_name, db_root_username, db_root_password, db_host, db_port, db_user, db_user_password)
+
+	try:
+		pg_credentials.setup_user_and_database_and_schema(	force=force,
+															db_user_with_ddl_permission=db_user_with_ddl_permission,
+															rollback_callback=rollback_callback,)
+		pg_credentials.patch_db_restore()
+
+		orig_bootstrap_database = frappe.database.postgres.setup_db.bootstrap_database
+		def _patched_bootstrap_database(verbose, source_sql=None):
+			orig_bootstrap_database(verbose=verbose, source_sql=source_sql if source_sql else pg_credentials.generate_schema_focused_db_sql())
+
+		frappe.database.postgres.setup_db.bootstrap_database = _patched_bootstrap_database
+
+		if pg_credentials.is_newest_setup():
+			_new_site(
+				pg_credentials.db_name,
+				site,
+				db_root_username=pg_credentials.db_root_username,
+				db_root_password=pg_credentials.db_root_password,
+				admin_password=admin_password,
+				verbose=verbose,
+				install_apps=install_app,
+				source_sql=source_sql,
+				force=force,
+				db_password=pg_credentials.db_user_password,
+				db_type='postgres',
+				db_socket=None,
+				db_host=pg_credentials.db_host,
+				db_port=pg_credentials.db_port,
+				db_user=pg_credentials.db_user,
+				setup_db=False,
+				rollback_callback=rollback_callback,
+			)
+		else:
+			import shutil
+			rollback_callback.add(lambda: shutil.rmtree(frappe.get_site_path()))
+
+			_new_site(
+				pg_credentials.db_name,
+				site,
+				db_root_username=pg_credentials.db_root_username,
+				db_root_password=pg_credentials.db_root_password,
+				admin_password=admin_password,
+				verbose=verbose,
+				install_apps=install_app,
+				source_sql=source_sql,
+				force=force,
+				db_password=pg_credentials.db_user_password,
+				db_type='postgres',
+				db_host=pg_credentials.db_host,
+				db_port=pg_credentials.db_port,
+				setup_db=False,
+			)
+
+		from frappe.installer import update_site_config
+		update_site_config("db_schema", pg_credentials.db_schema)
+
+		if set_default:
+			from frappe.commands.site import use
+			use(site)
+
+		frappe.db.close()
+
+		if db_user_with_ddl_permission:
+			pg_credentials.change_owner_to_user()
+		else:
+			pg_credentials.grant_usage_on_schema()
+
+		pg_credentials.cleanup()
+
+	except Exception:
+		traceback.print_exc()
+		if auto_rollback or (sys.__stdin__.isatty() and click.confirm(
+			"Site creation failed, do you want to rollback the site?", abort=True
+		)):
+			rollback_callback.run()
+		sys.exit(1)
+
+
+@click.command('remove-pg-site')
+@click.argument("site")
+@click.option("--db-root-username", default=None, help="PostgreSQL super user")
+@click.option("--db-root-password", default=None, help="Password for the root user")
+@click.option("--remove-database", is_flag=True, default=False, help="Remove Database")
+@click.option("--remove-schema", is_flag=True, default=False, help="Remove Schema")
+@click.option("--clean-schema", is_flag=True, default=False, help="Remove and recreate Schema")
+@click.option("--remove-user", is_flag=True, default=False, help="Remove User")
+@click.option("--remove-site-folder", is_flag=True, default=False, help="Removes the Site Folder")
+def remove_pg_site(
+	site,
+	db_root_username=None,
+	db_root_password=None,
+	remove_database=False,
+	remove_schema=False,
+	clean_schema=False,
+	remove_user=False,
+	remove_site_folder=False,):
+	"Removes db parts (db, schema, or user) from given site"
+
+	frappe.init(site=site)
+
+	if db_root_username and not db_root_password:
+		if not (db_root_password := getpass(f"Postgres super user ({db_root_username}) password: ")):
+			raise Exception("Password for super user is required (if super user is explicitely specified).")
+
+	pg_credentials = PostgresSiteGredentials(	frappe.conf,
+																						frappe.conf.db_name,
+																						db_root_username=db_root_username,
+																						db_root_password=db_root_password)
+	pg_credentials.reconnect_root_connection.sql("end")
+
+	if remove_user:
+		pg_credentials.drop_user()
+
+	if remove_schema:
+		pg_credentials.drop_schema()
+	elif clean_schema:
+		pg_credentials.drop_schema()
+		pg_credentials.create_schema()
+
+	if remove_database:
+		pg_credentials.drop_database()
+
+	if remove_site_folder:
+		import os
+		import shutil
+
+		if os.path.exists(frappe.get_site_path()):
+			shutil.rmtree(frappe.get_site_path())
+
+	pg_credentials.close_connection()
+
+
+@click.command("pg-migrate")
+@click.option("--db-root-username", help="PostgreSQL super user")
+@click.option("--db-root-password", help="Password for the root user")
+@click.option("--skip-failing", is_flag=True, help="Skip patches that fail to run")
+@click.option("--skip-search-index", is_flag=True, help="Skip search indexing for web documents")
+@pass_context
+def pg_migrate(
+	context,
+	db_root_username=None,
+	db_root_password=None,
+	skip_failing=False,
+	skip_search_index=False):
+	"Run patches, sync schema and rebuild files/translations (PostgreSQL)"
+	from frappe.migrate import SiteMigration
+
+	if not context.sites or len(context.sites) > 1:
+		raise frappe.exceptions.SiteNotSpecifiedError
+
+	site = context.sites[0]
+	frappe.init(site=site)
+
+	frappe.clear_cache()
+	orig_clear_cache = frappe.clear_cache
+	def _empty_clear_cache(user=None, doctype=None): ...
+	frappe.clear_cache = _empty_clear_cache
+
+	if db_root_username and not db_root_password:
+		if not (db_root_password := getpass(f"Postgres super user ({db_root_username}) password: ")):
+			raise Exception("Password for super user is required (if super user is explicitely specified).")
+
+	if not db_root_username and not db_root_password:
+		db_root_username = frappe.conf.db_user or frappe.conf.db_name
+		db_root_password = frappe.conf.db_password
+
+	pg_credentials = PostgresSiteGredentials(	frappe.conf,
+												frappe.conf.db_name,
+												db_root_username=db_root_username,
+												db_root_password=db_root_password)
+	pg_credentials.reconnect_root_connection.sql("end")
+
+	frappe.db._conn = pg_credentials.root_connection._conn
+	frappe.db._cursor = pg_credentials.root_connection._cursor
+	frappe.db.user = pg_credentials.db_root_username
+	frappe.db.password = pg_credentials.db_root_password
+
+	frappe.conf.db_user = frappe.db.user
+	frappe.conf.db_password = frappe.db.password
+	click.secho(f"Migrating {site}", fg="green")
+
+	try:
+		SiteMigration(
+			skip_failing=skip_failing,
+			skip_search_index=skip_search_index,
+		).run(site=None)
+
+		frappe.clear_cache = orig_clear_cache
+
+		frappe.init(site=site)
+		frappe.clear_cache()
+
+		frappe.cache.delete_value("assets_json", shared=True)
+		if hasattr(frappe.local, "assets_json"):
+			del frappe.local.assets_json
+
+		frappe.utils.get_assets_json()
+	finally:
+		print()
+
+
+commands = [
+	new_pg_site,
+	remove_pg_site,
+	pg_migrate,
+]
