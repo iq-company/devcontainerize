@@ -54,6 +54,15 @@ add_npm_resolution() {
     done
 }
 
+# Record a patch whose target code is gone because frappe fixed it upstream.
+# The list is repeated at the end so the dead block gets removed from this file.
+# Usage: patch_obsolete "name" "reason"
+OBSOLETE_PATCHES=()
+patch_obsolete() {
+    OBSOLETE_PATCHES+=("$1 ($2)")
+    echo "ℹ Patch \"$1\" not needed anymore: $2"
+}
+
 # =============================================================================
 # Determine Frappe Directory
 # =============================================================================
@@ -243,6 +252,68 @@ def _weasyprint_get_pdf(html, output=None):
 PY
 fi
 
+# --- Global search on SQLite (frappe has no SQLite variant of Match/Against) ---
+# __global_search is an FTS5 table on SQLite. The search uses the same Match term
+# as result column and as condition; FTS5 only accepts MATCH in WHERE, so the
+# term renders the bm25 rank as column and the MATCH as condition.
+# Fixed upstream in frappe#42984 (backport #48383, version-16-hotfix after v16.61.0).
+if ! grep -q "db_type_is.SQLITE" "$FRAPPE_TARGET_DIR/frappe/query_builder/utils.py" 2>/dev/null; then
+    :  # frappe without SQLite support (version-15)
+elif ! grep -q "^Match = ImportMapper({db_type_is.MARIADB: MATCH, db_type_is.POSTGRES: TO_TSVECTOR})$" \
+        "$FRAPPE_TARGET_DIR/frappe/query_builder/functions.py"; then
+    patch_obsolete "SQLite global search" "fixed upstream in frappe#42984"
+else
+    echo "Adding SQLite (FTS5) variant of Match/Against for global search..."
+    python3 - "$FRAPPE_TARGET_DIR/frappe/query_builder" <<'PY'
+import sys
+from pathlib import Path
+
+qb = Path(sys.argv[1])
+custom, functions = qb / "custom.py", qb / "functions.py"
+
+src = custom.read_text()
+if "class SQLITE_MATCH" not in src:
+    src += '''
+
+from pypika.terms import Criterion
+
+
+class SQLITE_MATCH(Criterion):
+	"""FTS5 counterpart of MATCH ... AGAINST (patched by frappe-patches.sh)."""
+
+	def __init__(self, column, *args, **kwargs):
+		super().__init__(alias=kwargs.get("alias"))
+		self.column = column
+		self._Against = False
+
+	@builder
+	def Against(self, text: str):
+		self._Against = text
+
+	def get_sql(self, with_alias=False, quote_char=None, **kwargs):
+		if self._Against is False:
+			raise Exception("Chain the `Against()` method with match to complete the query")
+		table = format_quotes(self.column.table.get_table_name(), quote_char)
+		if with_alias:
+			# result column: bm25 is lower for better matches
+			return format_alias_sql(f"-bm25({table})", self.alias, quote_char=quote_char, **kwargs)
+		phrase = '"' + str(self._Against).replace('"', '""') + '"*'
+		return f"{table} MATCH {frappe.db.escape(phrase)}"
+'''
+    custom.write_text(src)
+
+src = functions.read_text()
+old = "Match = ImportMapper({db_type_is.MARIADB: MATCH, db_type_is.POSTGRES: TO_TSVECTOR})"
+if old in src:
+    src = src.replace(old, "Match = ImportMapper(\n\t{db_type_is.MARIADB: MATCH, db_type_is.POSTGRES: TO_TSVECTOR, db_type_is.SQLITE: SQLITE_MATCH}\n)")
+    if "from frappe.query_builder.custom import (" in src:
+        src = src.replace("from frappe.query_builder.custom import (", "from frappe.query_builder.custom import (\n\tSQLITE_MATCH,", 1)
+    else:
+        src = src.replace("from frappe.query_builder.custom import ", "from frappe.query_builder.custom import SQLITE_MATCH, ", 1)
+    functions.write_text(src)
+PY
+fi
+
 # =============================================================================
 # 5. Stub download_frappe_assets (broken on Alpine ash, not needed)
 # =============================================================================
@@ -341,3 +412,9 @@ done < <($READ_TOML table tool.ops.overrides.npm-resolutions)
 #   packages = ["engine.io"]   # bumped indirectly via socket.io upgrade
 
 echo "Frappe patches applied."
+
+if [ -n "${OBSOLETE_PATCHES[*]:-}" ]; then
+    echo ""
+    echo "ℹ Obsolete patches – remove them from ops/build/resources/frappe-patches.sh:"
+    printf '    - %s\n' "${OBSOLETE_PATCHES[@]}"
+fi
