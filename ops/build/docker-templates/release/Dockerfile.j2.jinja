@@ -71,11 +71,12 @@ COPY --from=cleaner --chown=${IMAGE_USER}:${IMAGE_GROUP} /opt/pcre2/* /opt/pcre2
 {% endif %}
 
 # Fix venv symlinks to use this image's Python (DEV image may have different paths)
-# Then reinstall bench CLI to fix shebangs in entry point scripts
+# Then reinstall bench CLI to fix shebangs in entry point scripts (--no-deps: keep
+# Frappe's dependency pins, e.g. click, which frappe-bench would downgrade)
 RUN rm -f /home/${IMAGE_USER}/bench/env/bin/python* && \
     ln -s "$(which python3)" /home/${IMAGE_USER}/bench/env/bin/python3 && \
     ln -s "$(which python3)" /home/${IMAGE_USER}/bench/env/bin/python && \
-    /home/${IMAGE_USER}/bench/env/bin/python -m pip install --no-cache-dir frappe-bench
+    /home/${IMAGE_USER}/bench/env/bin/python -m pip install --no-cache-dir --force-reinstall --no-deps frappe-bench
 
 # Copy and run release cleaner 'system' mode (must run AFTER pip install frappe-bench)
 COPY --chmod=755 ops/build/resources/release-cleaner*.sh /tmp/

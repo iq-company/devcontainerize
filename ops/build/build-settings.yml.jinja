@@ -4,9 +4,19 @@
 registry: ${env("REGISTRY","")}
 owner: ${env("OWNER", env("GITHUB_REPOSITORY_OWNER",""))}
 
-platforms: ["linux/amd64"]
+# Host-native on Apple Silicon: the ops CLI exports IQ_IMAGE_PLATFORM=linux/arm64
+# there; CI, registry and Linux hosts build the linux/amd64 default.
+platforms: ['${env("IQ_IMAGE_PLATFORM","linux/amd64")}']
 push: false
 check: auto  # auto|local|remote
+
+# Env files merged into env() resolution at build time (process/CI env still wins).
+# Lets ops/env/* drive build args (e.g. BASE_IMAGE_SOURCE). The stage file is
+# selected via STAGE_NAME (set by `bench ops stage build`); missing files are
+# skipped silently. Requires baker-cli >= 1.2.0.
+env_files:
+  - ops/env/.env
+  - ops/env/.env.${env("STAGE_NAME")}
 
 # Hash settings
 hash:
@@ -37,10 +47,17 @@ dockerfile_settings:
 dockerfile_defaults:
   project_slug: {{ project_slug }}
   # Global version defaults (variant-specific values like alpine_version
-  # and debian_base live in base/variants/*.yml)
+  # and debian_base live in base/variants/*.yml).
+{%- if frappe_branch == 'version-15' %}
   python_version: "3.12"
   node_version: "20"
-  pg_version: "16.4"
+{%- else %}
+  # Frappe {{ frappe_branch }} requires Python 3.14 and Node >= 24. On Alpine,
+  # node comes from the distro package (Alpine >= 3.23 ships Node 24).
+  python_version: "3.14"
+  node_version: "24"
+{%- endif %}
+  pg_version: "17.8"
   nginx_version: "1.27.4"
 
 # Target definitions
@@ -71,8 +88,13 @@ targets:
       - ops/build/resources/nginx/nginx-entrypoint.sh
       - ops/build/resources/nginx/nginx.conf
       - ops/build/resources/gunicorn/gunicorn.conf.py
+      - ops/build/resources/wait-for-it.sh
     image: {{ image_prefix }}-base
     latest: true
+    build_args:
+      # Optional override of the upstream base image (e.g. a registry mirror).
+      # When empty (default), the variant default baked into Dockerfile.base is used.
+      BASE_IMAGE_SOURCE: ${env("BASE_IMAGE_SOURCE","")}
 
   builder:
     context: .
@@ -89,16 +111,39 @@ targets:
     context: .
     deps: [base, builder]
     hash_mode: self+deps
+    # Hash every input the build copies, runs or reads. New files must be added
+    # here too (a new runtime script alone changes no hashed file -> no rebuild).
     hash_files:
       - ops/build/docker/Dockerfile.dev
       - ops/build/resources/setup_bench_apps.py
       - ops/build/resources/docker-patches.sh
       - ops/build/resources/frappe-patches.sh
       - ops/build/resources/app-patches.sh
+      - ops/build/resources/dedup_node_modules.py
+      - ops/build/resources/dev-cleaner.sh
+      - ops/build/resources/dev-cleaner-custom.sh
+      - ops/scripts/read_toml.py
+      # Frappe pin ([tool.ops.frappe]) and the Python deps that land in the
+      # image venv both come from here.
+      - pyproject.toml
+      # Runtime scripts run from the image (/usr/local/bin, see Dockerfile.dev)
+      # -- changes only take effect after a rebuild, so they hash like the rest.
+      - ops/scripts/runtime/check_and_setup_pth_files.sh
+      - ops/scripts/runtime/check_iq_keybindings.py
+      - ops/scripts/runtime/help.sh
+      - ops/scripts/runtime/info_bench_start.sh
+      - ops/scripts/runtime/init_site.sh
+      - ops/scripts/runtime/install_iq_keybindings.py
+      - ops/scripts/runtime/kill_running_processes.sh
+      - ops/scripts/runtime/manage_app.py
+      - ops/scripts/runtime/wait_for_services.sh
+      - ops/build/VERSION
     image: {{ image_prefix }}-dev
-    # Note: Only VERSION determines rebuild check (first tag is used for existence check).
-    # Changes to deps (base, builder) don't trigger rebuild - use --force or bump VERSION.
+    # First tag = existence check: `ops build -t dev` rebuilds exactly when
+    # hash_files, build args or a dependency image changed. The app code itself
+    # is not hashed - the devcontainer bind-mounts the live checkout anyway.
     tags:
+      - ${currentChecksum8()}
       - ${readFile("ops/build/VERSION")}
       - latest
     build_args:

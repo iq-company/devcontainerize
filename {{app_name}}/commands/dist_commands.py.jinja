@@ -2,6 +2,8 @@
 import click
 import os
 import shutil
+import subprocess
+import sys
 
 import frappe
 
@@ -14,27 +16,50 @@ def clear_assets_cache():
 
 
 {%- if feature_mkdocs %}
-@click.command("mkdocs-serve")
-@click.option("--no-browser", is_flag=True, default=False, help="Prevents starting the browser")
-def mkdocs_serve(no_browser=False):
-	"Serve mkdocs locally"
-	target_path = os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs")
+MKDOCS_PORT = 8020  # forwarded by .devcontainer/devcontainer.json
 
-	print("Starting mkdocs server... will be available (soon) under http://localhost:8020")
+
+def mkdocs_dir():
+	target_path = os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs")
+	if not os.path.isfile(os.path.join(target_path, "mkdocs.yml")):
+		raise click.ClickException(f"No mkdocs project found: {target_path}/mkdocs.yml")
+	return target_path
+
+
+def mkdocs_command():
+	"""mkdocs from the bench env (installed on demand), docker image as fallback."""
+	try:
+		import material  # noqa: F401  (mkdocs-material)
+	except ImportError:
+		print("Installing mkdocs-material into the bench env ...")
+		subprocess.call([sys.executable, "-m", "pip", "install", "--quiet", "mkdocs-material"])
+	try:
+		import material  # noqa: F401,F811
+		return [sys.executable, "-m", "mkdocs"]
+	except ImportError:
+		return None
+
+
+@click.command("mkdocs-serve")
+@click.option("--port", default=MKDOCS_PORT, show_default=True, help="Port to serve the docs on")
+@click.option("--no-browser", is_flag=True, default=False, help="Prevents starting the browser")
+def mkdocs_serve(port=MKDOCS_PORT, no_browser=False):
+	"Serve mkdocs locally (hot reload)"
+	target_path = mkdocs_dir()
+	preprocess_mkdocs()
+
+	print(f"Starting mkdocs server... will be available (soon) under http://localhost:{port}")
 	print("Press Ctrl+C to stop")
 
-	# open browser
-	if not no_browser:
-		frappe.utils.execute_in_shell("open http://localhost:8020")
+	# In the devcontainer the editor opens the browser once the port is forwarded
+	if not no_browser and os.environ.get("DEV_CONTAINER") != "1":
+		import webbrowser
+		webbrowser.open(f"http://localhost:{port}")
 
-	# copy_files(os.path.join(frappe.get_app_path("{{app_name}}"), "public", "images"), os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs", "docs", "img", "public_doc_assets"))
-
-	# Check if docker is available
-	if shutil.which("docker"):
-		frappe.utils.execute_in_shell("docker run -it --rm -p 8020:8000 -v {0}:/docs --name mkdocs squidfunk/mkdocs-material".format(target_path))
-	elif shutil.which("mkdocs"):
-		os.chdir(target_path)
-		frappe.utils.execute_in_shell("mkdocs serve -a 0.0.0.0:8020")
+	if mkdocs := mkdocs_command():
+		subprocess.call([*mkdocs, "serve", "-a", f"0.0.0.0:{port}"], cwd=target_path)
+	elif shutil.which("docker"):
+		subprocess.call(["docker", "run", "-it", "--rm", "-p", f"{port}:8000", "-v", f"{target_path}:/docs", "--name", "mkdocs", "squidfunk/mkdocs-material"])
 	else:
 		print("Please install docker or install mkdocs with: pip install mkdocs-material")
 
@@ -42,36 +67,30 @@ def mkdocs_serve(no_browser=False):
 @click.command("mkdocs-build")
 def mkdocs_build():
 	"Build mkdocs documentation"
-	target_path = os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs")
+	target_path = mkdocs_dir()
 	preprocess_mkdocs()
 
 	print("Building mkdocs documentation in {0} ...".format(target_path))
 
 	copied_files = copy_files(
 		os.path.join(frappe.get_app_path("{{app_name}}"), "public", "images"),
-		os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs", "docs", "img", "public_doc_assets")
+		os.path.join(target_path, "docs", "img", "public_doc_assets")
 	)
 
-	if shutil.which("docker"):
-		frappe.utils.execute_in_shell(
-			"docker run -it --rm -v {0}:/docs --user $(id -u):$(id -g) --name mkdocs squidfunk/mkdocs-material build --site-dir dist".format(target_path)
-		)
+	try:
+		if mkdocs := mkdocs_command():
+			subprocess.check_call([*mkdocs, "build", "--site-dir", "dist"], cwd=target_path)
+		elif shutil.which("docker"):
+			subprocess.check_call(
+				["docker", "run", "--rm", "-v", f"{target_path}:/docs", "--user", f"{os.getuid()}:{os.getgid()}", "squidfunk/mkdocs-material", "build", "--site-dir", "dist"]
+			)
+		else:
+			print("Please install mkdocs with: pip install mkdocs-material")
+	finally:
 		revert_copy(copied_files)
-	elif shutil.which("mkdocs"):
-		os.chdir(target_path)
-		frappe.utils.execute_in_shell("mkdocs build --site-dir dist")
-		revert_copy(copied_files)
-	else:
-		print("Please install mkdocs with: pip install mkdocs-material")
-		return
 
 
 def preprocess_mkdocs():
-	if os.environ.get("DEV_CONTAINER") == "1":
-		if not shutil.which("mkdocs"):
-			print("Installing mkdocs...")
-			os.system("pip install mkdocs-material")
-
 	import datetime
 	year = datetime.datetime.now().year
 	brand_name = os.getenv("IQ_BRAND_NAME", "{{project_name}}")
@@ -92,6 +111,9 @@ def preprocess_mkdocs():
 
 def copy_files(src_dir, dst_dir):
 	"""Copy files from src_dir to dst_dir."""
+	if not os.path.isdir(src_dir):
+		return []
+
 	# Ensure destination directory exists
 	os.makedirs(dst_dir, exist_ok=True)
 

@@ -6,6 +6,9 @@
 env/.env
 env/.env.*
 
+# Build stamp of the current dev image (written by the devcontainer preflight)
+env/.image-build-current
+
 # Deployment state files (written by bench ops stage run, used for rollback)
 env/.stage-state.*.json
 

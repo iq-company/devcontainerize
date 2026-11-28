@@ -19,20 +19,61 @@ fi
 echo -e '\n'
 
 # VSCode Dev Containers forwards container port 8000 via forwardPorts
-echo -e "{{ project_name }} is now reachable on:"
+echo -e "${IQ_BRAND_NAME:-{{ project_name }}} is now reachable on:"
 echo -e "\thttp://localhost:8000/app"
 echo -e "\t(initial User: Administrator  PW: ${IQ_ADMIN_PW:-admin})"
 
 echo -e "\nAdditional services:"
-echo -e "\t- Documentation: http://localhost:8000/docs"
+{% if feature_mkdocs -%}
+if [ -f "/home/${IMAGE_USER:-{{ image_user }}}/bench/apps/{{ app_name }}/{{ app_name }}/mkdocs/mkdocs.yml" ]; then
+	echo -e "\t- Documentation: http://localhost:8020 (start with 'bench mkdocs-serve' or Task 'Docs: Start hot-reloading Service')"
+fi
+{% endif %}
 
-# Check if webdb profile is active
-if [[ "${COMPOSE_PROFILES}" == *"webdb"* ]]; then
-	echo -e "\t- Database Manager (webdb): http://localhost:${WEBDB_PORT:-22071}"
+# Database admin UI: service "webdb" of compose.<dbms>.yml (profile webdb)
+if [[ ",${COMPOSE_PROFILES}," == *",webdb,"* ]]; then
+	case "$DBMS" in
+	postgres)
+		echo -e "\t- Database Manager (pgAdmin): http://localhost:${WEBDB_PORT:-22071}"
+		echo -e "\t  (login: ${PGADMIN_EMAIL:-admin@example.com}  PW: ${IQ_ADMIN_PW:-admin})"
+		# pgAdmin cannot read the connection from the environment, so it is registered
+		# once per volume. These are the values to type in.
+		echo -e "\t  server to register: ${DB_HOST:-db}:${DB_PORT:-5432}, database ${DB_NAME}, user ${DB_USER:-${DB_SUPER_USER}}"
+		;;
+	mariadb)
+		echo -e "\t- Database Manager (Adminer): http://localhost:${WEBDB_PORT:-22071}"
+		echo -e "\t  (server: ${DB_HOST:-db}  user: ${DB_USER}  database: ${DB_NAME})"
+		;;
+	sqlite)
+		echo -e "\t- Database Manager (sqlite-web, read-only): http://localhost:${WEBDB_PORT:-22071}"
+		;;
+	esac
 else
-	echo -e "\t- Database Manager: not started (add 'webdb' to COMPOSE_PROFILES in .env.dev)"
+	echo -e "\t- Database Manager: not started (on the host: 'ops stack start dev webdb')"
 fi
 
 echo -e '\n'
 echo -e "💡 Type 'h' for a cheatsheet of common commands"
 echo -e '\n'
+
+# Image freshness: the preflight publishes the current image's build stamp
+# into the checkout (ops/env/.image-build-current, read here via the bind).
+# If ours differs, THIS attached container still runs an older image --
+# a plain 'Reopen' keeps both VS Code's derived container and the compose
+# services on the image they were created from; only 'Rebuild' refreshes.
+OWN_STAMP="$(cat /etc/image-build-stamp 2>/dev/null)"
+CURRENT_STAMP="$(cat "/home/${IMAGE_USER:-{{ image_user }}}/bench/apps/{{ app_name }}/ops/env/.image-build-current" 2>/dev/null)"
+if [ -n "$CURRENT_STAMP" ] && [ "$OWN_STAMP" != "$CURRENT_STAMP" ]; then
+	W='\033[1;30;43m'; N='\033[0m'  # bold black on yellow
+	printf "${W}%-80s${N}\n" ''
+	printf "${W}%-80s${N}\n" '   !!  WARNING: THIS CONTAINER IS RUNNING AN OUTDATED IMAGE  !!'
+	printf "${W}%-80s${N}\n" ''
+	printf "${W}%-80s${N}\n" "   This container:  ${OWN_STAMP:-unknown (image predates build stamps)}"
+	printf "${W}%-80s${N}\n" "   Current image:   ${CURRENT_STAMP}"
+	printf "${W}%-80s${N}\n" ''
+	printf "${W}%-80s${N}\n" '   Fix (one time):  F1 -> Dev Containers: Rebuild Container'
+	printf "${W}%-80s${N}\n" ''
+	echo ''
+elif [ -n "$OWN_STAMP" ]; then
+	echo -e "Image build: ${OWN_STAMP}\n"
+fi

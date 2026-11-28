@@ -9,7 +9,15 @@
 Call:  python3 update_feature_skips.py <project_root>
 """
 
-import sys, subprocess, shutil, yaml, pathlib, os, time
+import sys, subprocess, shutil, pathlib, os, time
+
+# Re-exec with local venv's Python if available (has pyyaml installed).
+# sys.prefix == sys.base_prefix means we're NOT inside a venv yet.
+_venv_py = os.path.join(os.getcwd(), ".venv", "bin", "python3")
+if os.path.isfile(_venv_py) and sys.prefix == sys.base_prefix:
+    os.execv(_venv_py, [_venv_py] + sys.argv)
+
+import yaml
 
 project_root = pathlib.Path(sys.argv[1]).resolve()
 feature_file  = pathlib.Path(sys.argv[2]).resolve()

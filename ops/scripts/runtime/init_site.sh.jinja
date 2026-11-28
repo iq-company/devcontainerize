@@ -25,8 +25,11 @@ if [ "$(id -u)" = "0" ]; then
         if [ "${HOST_UID}" != "${CUR_UID}" ] || [ "${TARGET_GID}" != "${CUR_GID}" ]; then
             echo "Adjusting UID/GID: ${IMAGE_USER} ${CUR_UID}:${CUR_GID} → ${HOST_UID}:${TARGET_GID} ..."
 
-            # Fix ownership of entire home dir BEFORE running init
-            chown -R "${HOST_UID}:${TARGET_GID}" "/home/${IMAGE_USER}"
+            # Fix ownership BEFORE running init -- but never descend into the
+            # bind-mounted checkout at bench/apps/{{ app_name }} (host files: .git,
+            # node_modules). -h: adjust symlinks themselves, not their targets.
+            find "/home/${IMAGE_USER}" -path "/home/${IMAGE_USER}/bench/apps/{{ app_name }}" -prune \
+                -o -exec chown -h "${HOST_UID}:${TARGET_GID}" {} +
 
             # Update UID/GID in passwd/group so {{ image_user }} runs with HOST_UID
             # (Alpine-compatible, no usermod needed)
@@ -66,6 +69,25 @@ clear_document_locks() {
 	fi
 }
 
+# =============================================================================
+# Helper: bench new-site with rollback on failure
+# =============================================================================
+# Frappe <= 15 rolls a failed site back with --auto-rollback. Frappe >= 16 dropped
+# the option and only offers the rollback interactively, so a failed creation
+# would leave a half-created site that the next init run then tries to migrate.
+# =============================================================================
+new_site() {
+	local site_name="$1"
+	shift
+	if bench new-site --help 2>/dev/null | grep -q -- "--auto-rollback"; then
+		bench new-site "$site_name" "$@" --auto-rollback
+	elif ! bench new-site "$site_name" "$@"; then
+		echo "🛑 Site creation failed, removing sites/$site_name ..."
+		rm -rf "sites/$site_name"
+		exit 1
+	fi
+}
+
 echo "Using DBMS: $DBMS"
 
 # Wait for all external services (DB, Redis)
@@ -77,21 +99,11 @@ export NEWLY_LINKED_APPS
 # Ensure all apps have .pth files in site-packages
 check_and_setup_pth_files.sh
 
-# Check if node_modules needs to be initialized for locally mounted apps
-while IFS= read -r app_dir; do
-	if [ ! -d "$app_dir/node_modules" ]; then
-		node_modules_installed=true
-		app_name=$(basename "$app_dir")
-
-		echo "Initializing node_modules for app $app_name ..."
-		bench setup requirements --node $app_name
-	fi
-done < <(find "$APPS_DIR" -mindepth 1 -maxdepth 1 -type d)
-
-if [ "$node_modules_installed" = true ]; then
-	echo "Building assets ..."
-	bench build --production
-fi
+# node_modules and asset builds are NOT init's job: post_start.sh reinstalls
+# them for all apps and rebuilds assets (the image ships them dedup'd and
+# stripped -- a bench build against that state crashes). Migrations need
+# neither. With the checkout bind, {{ app_name }}'s node_modules are usually
+# absent here, which used to trigger exactly that doomed build.
 
 # Init site
 echo "Setting up site $IQ_SITE_NAME ..."
@@ -171,6 +183,8 @@ EOF
 				--db-user-password "$EFFECTIVE_DB_PASSWORD" \
 				--install-app {{ app_name }} \
 				--auto-rollback
+			# Clear locks left by install-app's fixture sync (no workers running to release them)
+			clear_document_locks "$IQ_SITE_NAME"
 		fi
 
 		bench --site $IQ_SITE_NAME pg-migrate --db-root-username $DB_SUPER_USER --db-root-password $DB_SUPER_USER_PW
@@ -192,7 +206,7 @@ EOF
 EOF
 
 			echo "Creating site $IQ_SITE_NAME ..."
-			bench new-site $IQ_SITE_NAME \
+			new_site $IQ_SITE_NAME \
 				--db-host $DB_HOST \
 				--db-port $DB_PORT \
 				--mariadb-root-password $DB_ROOT_PASSWORD \
@@ -200,19 +214,21 @@ EOF
 				--db-name $DB_NAME \
 				--db-user $DB_USER \
 				--db-password $DB_PASSWORD \
-				--install-app {{ app_name }} \
-				--auto-rollback
+				--install-app {{ app_name }}
+			# Clear locks left by install-app's fixture sync (no workers running to release them)
+			clear_document_locks "$IQ_SITE_NAME"
 		fi
 
 		bench --site $IQ_SITE_NAME migrate
 
 	elif [ "$DBMS" == "sqlite" ]; then
 		echo "Creating site $IQ_SITE_NAME with SQLite..."
-		bench new-site $IQ_SITE_NAME \
+		new_site $IQ_SITE_NAME \
 			--db-type sqlite \
 			--admin-password $IQ_ADMIN_PW \
-			--install-app {{ app_name }} \
-			--auto-rollback
+			--install-app {{ app_name }}
+		# Clear locks left by install-app's fixture sync (no workers running to release them)
+		clear_document_locks "$IQ_SITE_NAME"
 
 		bench --site $IQ_SITE_NAME migrate
 
@@ -224,6 +240,9 @@ else
 	# Site already exists - run migrations
 	echo "Site $IQ_SITE_NAME already exists. Running migrations..."
 
+	# Clear stale locks from previous (possibly failed) init runs
+	clear_document_locks "$IQ_SITE_NAME"
+
 	if [ "$DBMS" == "postgres" ]; then
 		bench --site $IQ_SITE_NAME pg-migrate --db-root-username $DB_SUPER_USER --db-root-password $DB_SUPER_USER_PW
 	else
@@ -233,8 +252,8 @@ else
 	echo "Migration completed."
 fi
 
-# if APP env is set, install the app if its not frappe or iq_core
-if [ -n "$APP" ] && [ "$APP" != "frappe" ] && [ "$APP" != "iq_core" ]; then
+# if APP env is set, install the app if its not frappe or {{ app_name }}
+if [ -n "$APP" ] && [ "$APP" != "frappe" ] && [ "$APP" != "{{ app_name }}" ]; then
 	bench --site $IQ_SITE_NAME install-app "$APP"
 else
 	# otherwise all apps are part of the image (available in apps.txt, each line one app), also install them
@@ -258,9 +277,22 @@ if [ -n "$DEV_CONTAINER" ]; then
 	# This keeps the image lean (production-only) while providing tools like baker-cli
 	# for development workflows (bench ops dockerfile, bench ops build, etc.).
 	python3 -c "
-import tomllib, subprocess, sys
+import tomllib, subprocess, tempfile
 from pathlib import Path
 apps_dir = Path('${BENCH_DIR}/apps')
+pip_exe = '${BENCH_DIR}/env/bin/pip'
+# Dev extras must never replace what the apps run on: pypika-stubs, for
+# example, pins pypika<0.49 and would swap frappe's PyPika fork for an old
+# PyPI sdist. Pinning the installed versions as constraints turns that into a
+# resolver conflict, which the fallback below resolves with --no-deps.
+installed = subprocess.run([pip_exe, 'list', '--format=freeze', '--exclude-editable'],
+                           capture_output=True, text=True).stdout
+constraints = tempfile.NamedTemporaryFile('w', suffix='.txt', delete=False)
+constraints.write(installed)
+constraints.close()
+pip = [pip_exe, 'install', '--no-cache-dir', '--quiet', '-c', constraints.name]
+def install(*args):
+    return subprocess.run(pip + list(args), capture_output=True).returncode == 0
 for app_dir in sorted(apps_dir.iterdir()):
     pyproject = app_dir / 'pyproject.toml'
     if not pyproject.exists():
@@ -268,10 +300,19 @@ for app_dir in sorted(apps_dir.iterdir()):
     with open(pyproject, 'rb') as f:
         data = tomllib.load(f)
     dev_deps = data.get('project', {}).get('optional-dependencies', {}).get('dev', [])
-    if dev_deps:
-        print(f'  {app_dir.name}: {dev_deps}')
-        subprocess.check_call([
-            '${BENCH_DIR}/env/bin/pip', 'install', '--no-cache-dir', *dev_deps
-        ])
+    if not dev_deps:
+        continue
+    print(f'  {app_dir.name}: {dev_deps}')
+    if install(*dev_deps):
+        continue
+    # Dev tools must not block the start: retry one by one
+    for dep in dev_deps:
+        if install(dep):
+            continue
+        if install('--no-deps', dep):
+            print(f'  ⚠ {app_dir.name}: {dep} installed without its dependencies (they conflict with the bench env)')
+        else:
+            print(f'  ⚠ {app_dir.name}: skipped {dep} (cannot be installed)')
+Path(constraints.name).unlink()
 "
 fi

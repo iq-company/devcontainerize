@@ -25,3 +25,9 @@ if os.path.isfile(os.path.join(CERT_DIR, "tls.key")):
 	keyfile = os.path.join(CERT_DIR, "tls.key")
 	ca_certs = os.path.join(CERT_DIR, "ca.crt")
 
+# Optional Gunicorn log level. Valid values include: debug, info, warning, error, critical.
+if gunicorn_loglevel := os.environ.get("GUNICORN_LOGLEVEL"):
+	loglevel = gunicorn_loglevel
+	accesslog = "-"
+	errorlog = "-"
+

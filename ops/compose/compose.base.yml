@@ -1,5 +1,6 @@
 include:
-  # DBMS-specific compose (postgres/mariadb/sqlite) - uses $DBMS from .env
+  # DBMS-specific compose (postgres/mariadb/sqlite) - uses $DBMS from .env.
+  # Each one also brings its database admin UI as service "webdb" (profile: webdb).
   - ./compose.${DBMS:-postgres}.yml
   # Init service - uses $INIT_MODE from .env:
   #   - migrate: Wait for services → create site or migrate (dev, local, test)
@@ -7,37 +8,22 @@ include:
   - ./compose.init.${INIT_MODE:-migrate}.yml
   # Production stack services (profile: stack)
   - ./compose.stack.yml
-  # Add project-specific compose files here, e.g.:
+  # Optional stacks: one compose.with-<name>.yml per stack, each service behind a
+  # profile, registered in ops/build/optional-stacks.yml (managed by `ops stack`).
+  # See compose.with-optional-service.example.yml, e.g.:
   # - ./compose.with-optional-service.example.yml
 
 services:
   redis-cache:
     image: docker.io/redis:alpine
-    platform: linux/amd64
     profiles:
       - redis
 
   redis-queue:
     image: docker.io/redis:alpine
-    platform: linux/amd64
     profiles:
       - redis
-
-  # (optional) db admin tool, for db table investigation
-  webdb:
-    image: webdb/app
-    restart: always
-    profiles:
-      - webdb
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - "${HOME}/.webdb:/usr/src/app/static/version"
-      - "${HOME}/.ssh:/root/.ssh:ro"
-    ports:
-      - "${WEBDB_PORT}:22071"
 
 volumes:
   apps:
   sites:
-

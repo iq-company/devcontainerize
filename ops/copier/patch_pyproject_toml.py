@@ -6,9 +6,10 @@ This script modifies an existing pyproject.toml to:
   2. Add [tool.ops.frappe] and [tool.ops.overrides] sections for centralized
      dependency and build configuration (used by ops deps CLI and build scripts)
 
-Usage: python3 patch_pyproject_toml.py <project_root> <feature_image_creation> [frappe_branch]
+Usage: python3 patch_pyproject_toml.py <project_root> <feature_image_creation> [frappe_branch] [variant] [dbms]
 """
 
+import os
 import subprocess
 import sys
 import re
@@ -45,7 +46,7 @@ PyJWT = "~=2.12.0"            # CVE in <=2.8.0
 #     "PyMySQL", "PyQRCode", "ldap3", "terminaltables",
 #     "sentry-sdk", "vobject", "pdfkit",
 # ]
-packages = []
+{frappe_pip_removals}
 
 [tool.ops.overrides.frappe-npm-upgrades]
 # Version upgrades in frappe's package.json
@@ -79,41 +80,88 @@ packages = []
 """
 
 
+def _ensure_venv(project_root: Path) -> Path | None:
+    """Ensure the .venv/ host venv exists; create if needed. Returns venv bin dir or None."""
+    venv_dir = project_root / ".venv"
+    venv_bin = venv_dir / "bin"
+    venv_pip = venv_bin / "pip"
+
+    if venv_pip.exists():
+        return venv_bin
+
+    if not venv_dir.exists():
+        print("  Creating Python venv (.venv/) ...")
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(venv_dir)],
+                check=True, capture_output=True,
+            )
+        except Exception as e:
+            print(f"  ✗ Could not create venv: {e}")
+            return None
+
+    if venv_pip.exists():
+        return venv_bin
+    return None
+
+
 def run_pip_install(project_root: Path) -> bool:
     """Run pip install -e '.[dev]' and return success status."""
     print("\n" + "=" * 60)
     print("Installing dev dependencies (including baker-cli)...")
     print("=" * 60)
 
+    venv_bin = _ensure_venv(project_root)
+    if not venv_bin:
+        print("✗ No venv available")
+        print("\nPlease run manually:")
+        print(f"  cd {project_root}")
+        print("  python3 -m venv .venv && source .venv/bin/activate")
+        print("  pip install -e '.[dev]'")
+        return False
+
+    pip = str(venv_bin / "pip")
+
     try:
         result = subprocess.run(
-            ["pip", "install", "-e", ".[dev]"],
+            [pip, "install", "-e", ".[dev]"],
             cwd=project_root,
             capture_output=True,
-            text=True
+            text=True,
         )
 
         if result.returncode == 0:
             print("✓ Successfully installed dev dependencies")
-            print("\nYou can now use baker-cli:")
-            print("  baker plan              # Show build plan")
-            print("  baker build --targets dev  # Build dev image")
-            return True
         else:
             print(f"✗ pip install failed (exit code {result.returncode})")
             if result.stderr:
                 print(f"Error: {result.stderr[:500]}")
-            print("\nPlease run manually:")
-            print(f"  cd {project_root}")
-            print("  pip install -e '.[dev]'")
             return False
 
     except FileNotFoundError:
-        print("✗ pip not found in PATH")
-        print("\nPlease run manually:")
-        print(f"  cd {project_root}")
-        print("  pip install -e '.[dev]'")
+        print("✗ pip not found")
         return False
+
+    # Install ops CLI wrapper via install_ops.sh
+    install_script = project_root / "ops" / "scripts" / "install_ops.sh"
+    ops_wrapper = venv_bin / "ops"
+    if install_script.exists() and not ops_wrapper.exists():
+        try:
+            env = {
+                **os.environ,
+                "VIRTUAL_ENV": str(venv_bin.parent),
+                "PATH": f"{venv_bin}:{os.environ.get('PATH', '')}",
+            }
+            subprocess.run(
+                ["bash", str(install_script), "--build"],
+                check=True, capture_output=True, env=env,
+            )
+            print("✓ ops CLI installed into .venv/")
+        except Exception as e:
+            print(f"⚠ Could not install ops CLI: {e}")
+            print(f"  Run manually: bash {install_script} --build")
+
+    return True
 
 
 def patch_pyproject(project_root: Path) -> bool:
@@ -187,7 +235,32 @@ dev = [
     return False
 
 
-def patch_ops_sections(project_root: Path, frappe_branch: str) -> bool:
+def default_pip_removals(frappe_branch: str, variant: str, dbms: str) -> str:
+    """Initial frappe-pip-removals for packages a Frappe >= 16 build cannot install."""
+    removals = []
+    if frappe_branch != "version-15":
+        if dbms != "mariadb":
+            # C extension, only imported by the MariaDB backend; building it needs
+            # MariaDB headers that the postgres/sqlite images do not install.
+            removals.append('"mysqlclient",                # MariaDB driver (unused with ' + dbms + ')')
+        if variant == "alpine":
+            # Flow Knowledge (vector store, image OCR): no musllinux wheels and no
+            # sdist. Imported lazily, so only Flow Knowledge is unavailable.
+            removals += [
+                '"onnxruntime",                # Flow Knowledge: OCR runtime (no musl wheels)',
+                '"rapidocr",                   # Flow Knowledge: image OCR (needs onnxruntime)',
+                '"sqlite-vec",                 # Flow Knowledge: vector store (no musl wheels)',
+                # Optional PDF renderer (C++ build, no musl wheels); Frappe falls back
+                # when it is missing, and frappe-patches.sh routes PDFs to WeasyPrint.
+                '"plutoprint",                 # PDF renderer (no musl wheels)',
+                '"duckdb",                     # DuckDB Sync doctype (long C++ source build)',
+            ]
+    if not removals:
+        return "packages = []"
+    return "packages = [\n" + "\n".join(f"    {r}" for r in removals) + "\n]"
+
+
+def patch_ops_sections(project_root: Path, frappe_branch: str, variant: str = "debian", dbms: str = "postgres") -> bool:
     """Add [tool.ops.frappe] and [tool.ops.overrides] sections if not present."""
     pyproject_path = project_root / "pyproject.toml"
 
@@ -200,7 +273,8 @@ def patch_ops_sections(project_root: Path, frappe_branch: str) -> bool:
         print("[ok] [tool.ops.frappe] already in pyproject.toml")
         return True
 
-    sections = OPS_SECTIONS_TEMPLATE.format(frappe_branch=frappe_branch)
+    removals = default_pip_removals(frappe_branch, variant, dbms)
+    sections = OPS_SECTIONS_TEMPLATE.format(frappe_branch=frappe_branch, frappe_pip_removals=removals)
     content = content.rstrip() + "\n" + sections
     pyproject_path.write_text(content, encoding="utf-8")
     print(f"[patch] Added [tool.ops.frappe] and [tool.ops.overrides] sections (branch: {frappe_branch})")
@@ -209,12 +283,14 @@ def patch_ops_sections(project_root: Path, frappe_branch: str) -> bool:
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: patch_pyproject_toml.py <project_root> <feature_image_creation> [frappe_branch]")
+        print("Usage: patch_pyproject_toml.py <project_root> <feature_image_creation> [frappe_branch] [variant] [dbms]")
         sys.exit(1)
 
     project_root = Path(sys.argv[1]).resolve()
     feature_image_creation = sys.argv[2].lower() in ("true", "1", "yes")
     frappe_branch = sys.argv[3] if len(sys.argv) > 3 else "version-15"
+    variant = sys.argv[4] if len(sys.argv) > 4 else "debian"
+    dbms = sys.argv[5] if len(sys.argv) > 5 else "postgres"
 
     if not feature_image_creation:
         print("[skip] feature_image_creation is disabled, skipping pyproject patches")
@@ -225,7 +301,7 @@ def main():
     print("=" * 60 + "\n")
 
     # Step 1: Add [tool.ops.frappe] + [tool.ops.overrides] sections
-    patch_ops_sections(project_root, frappe_branch)
+    patch_ops_sections(project_root, frappe_branch, variant, dbms)
 
     # Step 2: Add baker-cli to dev dependencies
     patched = patch_pyproject(project_root)

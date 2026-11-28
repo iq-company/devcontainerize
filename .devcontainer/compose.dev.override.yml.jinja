@@ -5,7 +5,7 @@
 # It is ONLY loaded when VSCode starts the DevContainer (via devcontainer.json).
 #
 # Key differences from release stages:
-# - Extra volume mounts: apps (live editing), vscode-host (keybindings)
+# - Extra mounts: apps volume, checkout bind (live code), vscode-host (keybindings)
 # - DEV_CONTAINER=1 environment variable
 # - app service runs "sleep infinity" (Procfile handles actual services)
 #
@@ -21,6 +21,7 @@
 #
 # The "init" service below uses this anchor, which means it gets:
 # - apps volume (for live code editing in DevContainer)
+# - checkout bind onto apps/{{ app_name }} (live code, see below)
 # - vscode-host bind mount (for keybindings sync)
 # - env_file pointing to .env.dev
 #
@@ -30,10 +31,13 @@
 # -----------------------------------------------------------------------------
 x-backend-defaults: &backend_defaults
   image: "${IQ_IMAGE}:${IQ_IMAGE_TAG}"
-  platform: linux/amd64
   volumes:
     - sites:/home/{{ image_user }}/bench/sites
     - apps:/home/{{ image_user }}/bench/apps          # DevContainer: live code editing
+    # Live checkout for EVERY dev service -- init runs the migrations on every
+    # start and must see pulled patches/fixtures/hooks, not the app snapshot
+    # baked into the image/volume.
+    - ../..:/home/{{ image_user }}/bench/apps/{{ app_name }}
     - type: bind
       source: "${VSCODE_SETTINGS_PATH}"
       target: "/home/{{ image_user }}/.vscode-host"   # DevContainer: keybindings sync

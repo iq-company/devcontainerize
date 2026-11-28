@@ -157,8 +157,19 @@ else
 	echo "Creating $STAGE_ENV_FILE..."
 
 	# --- Gather required values ---
-	CURRENT_UID=$(id -u)
-	CURRENT_GID=$(id -g)
+	# HOST_UID/HOST_GID drive the volume-ownership fixup in init_site.sh, which
+	# only makes sense on Linux hosts (VS Code remaps the container user's UID
+	# to the host UID there). On macOS containers run in a VM: named volumes
+	# never see host ownership and VS Code does no UID remapping, so a host UID
+	# like 501 would break write access for the container user (1000).
+	# Leave the values empty so init_site.sh keeps the image ownership.
+	if [ "$(uname -s)" = "Darwin" ]; then
+		CURRENT_UID=""
+		CURRENT_GID=""
+	else
+		CURRENT_UID=$(id -u)
+		CURRENT_GID=$(id -g)
+	fi
 	RANDOM_LOWER=$(LC_ALL=C tr -dc a-z </dev/urandom | head -c 5)
 
 	# VSCode settings path (for dev stage)
@@ -203,9 +214,11 @@ else
 	fi
 
 	if [[ "$ENABLE_DDL_MODE" == "1" ]]; then
-		sed -i 's/^DB_USER=.*/DB_USER=/' "$STAGE_ENV_FILE"
-		sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=/' "$STAGE_ENV_FILE"
-		sed -i "s/^DB_NAME=.*/DB_NAME=$DB_SUPER_USER_VAL/" "$STAGE_ENV_FILE"
+		# sed -i needs a suffix argument on BSD sed (macOS); -i.bak works on GNU and BSD alike
+		sed -i.bak 's/^DB_USER=.*/DB_USER=/' "$STAGE_ENV_FILE"
+		sed -i.bak 's/^DB_PASSWORD=.*/DB_PASSWORD=/' "$STAGE_ENV_FILE"
+		sed -i.bak "s/^DB_NAME=.*/DB_NAME=$DB_SUPER_USER_VAL/" "$STAGE_ENV_FILE"
+		rm -f "$STAGE_ENV_FILE.bak"
 		echo "  → DDL mode enabled: DB_NAME=$DB_SUPER_USER_VAL, DB_USER/DB_PASSWORD cleared"
 	else
 		echo "  → DDL mode disabled: Using configured DB_USER"

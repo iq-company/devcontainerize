@@ -324,9 +324,10 @@ def main():
             str(env_bin_dir / "pip"), "install", "frappe-bench"
         ], cwd=str(bench_dir))
 
-        # Create common site config
+        # Create common site config. Frappe >= 16 frontends (studio) import
+        # socketio_port from it at build time; init_site.sh sets the runtime values.
         config_path = bench_dir / "sites" / "common_site_config.json"
-        config_path.write_text("{}")
+        config_path.write_text(json.dumps({"socketio_port": 9000, "webserver_port": 8000}, indent=1))
 
         # Cleanup temp
         shutil.rmtree(tmp_bench_dir)
@@ -398,6 +399,20 @@ def main():
         # Setup requirements
         print("Installing Python requirements...")
         run_command(["bench", "setup", "requirements", "--python"], cwd=str(bench_dir))
+
+        # Install packages that need --no-deps (transitive dependency conflicts),
+        # managed in pyproject.toml [tool.ops.overrides.pip-no-deps]
+        no_deps_pkgs = _read_toml_section(
+            bench_dir / "apps" / local_app_name / "pyproject.toml",
+            "tool", "ops", "overrides", "pip-no-deps",
+        )
+        if no_deps_pkgs:
+            pip = str(bench_dir / "env" / "bin" / "pip")
+            for pkg, version_spec in no_deps_pkgs.items():
+                spec = f"{pkg}{version_spec}"
+                print(f"Installing {spec} (--no-deps)")
+                run_command([pip, "install", "--no-cache-dir", "--no-deps", spec],
+                            cwd=str(bench_dir))
 
         # Propagate yarn resolutions from frappe to all other apps.
         frappe_pkg = bench_dir / "apps" / "frappe" / "package.json"
@@ -489,6 +504,11 @@ def main():
         python_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
         extension_path = bench_dir / "env" / "lib" / python_version / "site-packages" / "extension_paths.pth"
         extension_path.write_text(f"{bench_dir}/sites/extensions/pip_packages\n")
+
+        # Create umask.pth: every venv process (and its subprocesses) creates group-writable
+        # files, so files on a shared sites volume stay writable when a platform (e.g.
+        # OpenShift) assigns a new UID to the pods while the GID stays the same
+        (extension_path.parent / "umask.pth").write_text("import os; os.umask(0o002)\n")
 
         # NOTE: uv removal from bench venv is handled by dev-cleaner.sh (cleanup_app)
         # which runs AFTER the last 'pip install frappe-bench' in the Dockerfile.

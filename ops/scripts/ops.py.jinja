@@ -18,6 +18,10 @@ Usage (standalone):
     ops stage run <stage> --update       # Controlled update with rollback
     ops stage stop <stage>               # Stop stage environment
     ops stage build <stage>              # Build images for stage
+    ops stack list                       # List optional stacks
+    ops stack start <stage> <stack>      # Start an optional stack (e.g. webdb)
+    ops stack stop <stage> <stack>       # Stop an optional stack
+    ops stack clean <stage> <stack>      # Remove an optional stack (--volumes)
 
 Usage (via bench, extends with frappe-dependent commands):
     bench ops run-tests                  # Run tests (needs frappe)
@@ -27,6 +31,7 @@ Usage (via bench, extends with frappe-dependent commands):
 import importlib
 import importlib.util
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -91,7 +96,10 @@ def _import_sibling_module(name: str):
 @click.group()
 def ops():
     """Operations CLI for template updates, builds, and maintenance."""
-    pass
+    # Apple Silicon builds native arm64 images: build-settings.yml consumes
+    # IQ_IMAGE_PLATFORM as its platforms value (default linux/amd64).
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        os.environ.setdefault("IQ_IMAGE_PLATFORM", "linux/arm64")
 
 
 # =============================================================================
@@ -209,6 +217,25 @@ def version_cmd(bump: bool, major: bool, feature: bool, commit: bool):
         click.echo("✓ Committed version bump")
 
 
+def _align_tags(settings: Path, app_root: Path, targets: tuple) -> None:
+    """Point the secondary tags (VERSION, latest) at the primary-tag image: baker
+    decides build-or-skip on the first tag alone and leaves the others untouched
+    on a skip, so `latest` could keep naming another branch's image.
+    """
+    import json
+
+    cmd = [sys.executable, "-m", "baker_cli", "plan", "--settings", str(settings), "--check", "local", "--json"]
+    if targets:
+        cmd += ["--targets", ",".join(targets)]
+    plan = json.loads(subprocess.run(cmd, cwd=app_root, capture_output=True, text=True, check=True).stdout)
+    for d in plan["decisions"].values():
+        if not d["exists"]:  # e.g. pushed but never loaded locally
+            continue
+        repo = d["ref"].removesuffix(":" + d["primary_tag"])
+        for tag in d["all_tags"][1:]:
+            subprocess.run(["docker", "tag", d["ref"], f"{repo}:{tag}"], check=True)
+
+
 # =============================================================================
 # Build Command
 # =============================================================================
@@ -266,6 +293,8 @@ def build_cmd(ctx, build_all: bool, targets: tuple, push: bool, force: bool):
                     cmd.extend(["--force", t])
 
         result = subprocess.run(cmd, cwd=app_root)
+        if result.returncode == 0:
+            _align_tags(settings, app_root, targets)
         sys.exit(result.returncode)
     else:
         # Show plan with helpful commands
@@ -1892,6 +1921,23 @@ def trivy_scan(stage_name: str, severity: str, full: bool, output_format: str,
             click.echo("")
 
         sys.exit(0)
+
+
+# =============================================================================
+# Optional Stacks (ops stack ...)
+# =============================================================================
+
+ops.add_command(
+    _import_sibling_module("ops_stacks").create_stack_group(
+        get_app_root=get_app_root,
+        load_stages_config=load_stages_config,
+        get_stage_config=get_stage_config,
+        get_compose_files=get_compose_files,
+        build_compose_cmd=_build_compose_cmd,
+        get_combined_profiles=_get_combined_profiles,
+        get_env_value=_get_env_value,
+    )
+)
 
 
 # =============================================================================

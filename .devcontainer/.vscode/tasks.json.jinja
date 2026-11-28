@@ -158,7 +158,7 @@
     {
       "label": "Show Info",
       "type": "shell",
-      "command": "source ${workspaceFolder}/apps/{{ app_name }}/ops/scripts/common/load_env.sh && wait-for-it localhost:8000 && info_bench_start.sh",
+      "command": "source ${workspaceFolder}/apps/{{ app_name }}/ops/scripts/common/load_env.sh && wait-for-it localhost:8000 && bash ${workspaceFolder}/apps/{{ app_name }}/ops/scripts/runtime/info_bench_start.sh",
       "problemMatcher": [],
       "presentation": {
         "reveal": "always",

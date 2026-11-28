@@ -5,11 +5,11 @@ _subdirectory: .
 # Read `app_name` from calling cwd path
 app_name:
   type: str
-  default: "{{ copier_answers['_copier_conf']['project_path'] | path.basename }}"
+  default: "{{ _copier_conf.dst_path | realpath | basename }}"
 
 project_name:
   type: str
-  default: "My Awesome App Name"
+  default: "{{ app_name }}"
   help: "Human-readable name of your project (used in README, etc.)"
 
 project_slug:
@@ -34,7 +34,11 @@ default_dbms:
 frappe_branch:
   type: str
   default: "version-15"
-  help: "Frappe branch name (e.g. 'version-15', 'develop') — version pinning is managed via pyproject.toml [tool.ops.frappe]"
+  help: "Frappe branch name (e.g. 'version-15', 'version-16', 'develop') — version pinning is managed via pyproject.toml [tool.ops.frappe]"
+  validator: >-
+    {% if default_dbms == 'sqlite' and frappe_branch == 'version-15' %}
+    SQLite is only supported from Frappe version-16 on
+    {% endif %}
 
 author_name:
   type: str
@@ -71,18 +75,25 @@ default_variant:
 
 alpine_version:
   type: str
-  default: "3.21"
+  default: "3.23"
   when: "{{ default_variant == 'alpine' }}"
   help: "Alpine Linux version (only relevant for alpine variant)"
+  validator: >-
+    {% if frappe_branch != 'version-15' and (alpine_version.split('.')[1] | int) < 23 %}
+    Frappe {{ frappe_branch }} needs Node 24, which Alpine ships from 3.23 on
+    {% endif %}
 
 _tasks:
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/patch_commands_init_py.py\" {{ app_name }} \"{{ _copier_conf.src_path }}\""
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/patch_hooks_py.py\" {{ app_name }}"
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/update_feature_skips.py\" \"{{ _copier_conf.dst_path }}\" \"{{ _copier_conf.src_path }}/copier_features.yml\""
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/patch_pyproject_toml.py\" \"{{ _copier_conf.dst_path }}\" {{ feature_image_creation }} {{ frappe_branch }}"
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/move_copier_answers.py\" \"{{ _copier_conf.dst_path }}\""
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/init_dev_stage.py\" \"{{ _copier_conf.dst_path }}\" {{ image_prefix }} {{ default_dbms }}"
-  - "python3 \"{{ _copier_conf.src_path }}/ops/copier/gen_dockerfiles.py\" \"{{ _copier_conf.dst_path }}\" {{ default_variant }}"
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/scaffold_new_app.py\" {{ app_name }} \"{{ project_name }}\" \"{{ author_name }}\""
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/patch_commands_init_py.py\" {{ app_name }} \"{{ _copier_conf.src_path }}\""
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/patch_hooks_py.py\" {{ app_name }}"
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/update_feature_skips.py\" \"{{ _copier_conf.dst_path }}\" \"{{ _copier_conf.src_path }}/copier_features.yml\""
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/patch_pyproject_toml.py\" \"{{ _copier_conf.dst_path }}\" {{ feature_image_creation }} {{ frappe_branch }} {{ default_variant }} {{ default_dbms }}"
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/move_copier_answers.py\" \"{{ _copier_conf.dst_path }}\""
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/init_dev_stage.py\" \"{{ _copier_conf.dst_path }}\" {{ image_prefix }} {{ default_dbms }}"
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/ensure_gitignore.py\" \"{{ _copier_conf.dst_path }}\" {{ app_name }} {{ feature_mkdocs }}"
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/gen_dockerfiles.py\" \"{{ _copier_conf.dst_path }}\" {{ default_variant }}"
+  - "find . -name '*.sh' -exec chmod +x {} + && chmod +x ops/scripts/devcontainer/init_env_files bin/devc 2>/dev/null || true"
 
 _skip_if_exists:
   - "{{ app_name }}/commands/__init__.py"
@@ -93,6 +104,10 @@ _skip_if_exists:
   - "ops/build/VERSION"
   - "ops/build/stages.yml"
   - "ops/build/build-settings.yml"
+  - "ops/build/optional-stacks.yml"
+  - "{{ app_name }}/mkdocs/mkdocs.yml"
+  - "{{ app_name }}/mkdocs/docs/index.md"
+  - "{{ app_name }}/mkdocs/docs/development.md"
   - "ops/build/resources/dev-cleaner-custom.sh"
   - "ops/build/resources/release-cleaner-custom.sh"
   - "ops/build/resources/frappe-patches.sh"
@@ -136,6 +151,7 @@ _exclude:
   - .github/
   - ops/copier/
   - tests/
+  - demo/
   - README.md
   - LICENSE
   - AGENT.md

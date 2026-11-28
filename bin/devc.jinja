@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Run a command inside the running devcontainer `app` service.
+# Looks up the container by compose label so it works regardless of the
+# project-name hash VS Code generates.
+#
+# Usage:
+#   bin/devc bench migrate
+#   bin/devc bench ops run-tests
+#   bin/devc bash -lc 'cd apps/{{ app_name }} && yarn test'
+set -euo pipefail
+
+HOST_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMAGE_USER="${IMAGE_USER:-{{ image_user }}}"
+CONTAINER_APP_DIR="/home/${IMAGE_USER}/bench/apps/{{ app_name }}"
+
+cid=$(docker ps \
+  --filter "label=com.docker.compose.service=app" \
+  --filter "label=com.docker.compose.project.working_dir=${HOST_ROOT}/ops/compose" \
+  --format '{% raw %}{{.ID}}{% endraw %}' | head -1)
+
+if [[ -z "${cid}" ]]; then
+  echo "devc: no running 'app' container for ${HOST_ROOT}" >&2
+  echo "devc: start the devcontainer (VS Code → Reopen in Container) first." >&2
+  exit 1
+fi
+
+# Translate the host CWD into the container path so the command runs in
+# the equivalent directory inside the container.
+host_cwd="$(pwd)"
+if [[ "${host_cwd}" == "${HOST_ROOT}"* ]]; then
+  rel="${host_cwd#${HOST_ROOT}}"
+  workdir="${CONTAINER_APP_DIR}${rel}"
+else
+  workdir="${CONTAINER_APP_DIR}"
+fi
+
+flags=(-u "${IMAGE_USER}" -w "${workdir}")
+if [[ -t 0 ]]; then flags=(-it "${flags[@]}"); fi
+exec docker exec "${flags[@]}" "${cid}" "$@"

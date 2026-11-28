@@ -8,12 +8,15 @@
 # DO NOT EDIT - regenerate with: bench ops dockerfile update -t base
 # =============================================================================
 
-ARG PYTHON_VERSION={{ defaults.python_version }}
+# Base image is resolved (variant-dependent) at generation time into a single
+# parameter. Override at build time via --build-arg BASE_IMAGE_SOURCE=... or the
+# BASE_IMAGE_SOURCE env var (wired through build-settings.yml). An empty value
+# falls back to the variant default baked in below.
+ARG BASE_IMAGE_SOURCE
 {% if base_variant == "alpine" %}
-FROM python:${PYTHON_VERSION}-alpine{{ defaults.alpine_version }}
+FROM ${BASE_IMAGE_SOURCE:-python:{{ defaults.python_version }}-alpine{{ defaults.alpine_version }}}
 {% else %}
-ARG DEBIAN_BASE={{ defaults.debian_base }}
-FROM python:${PYTHON_VERSION}-slim-${DEBIAN_BASE}
+FROM ${BASE_IMAGE_SOURCE:-python:{{ defaults.python_version }}-slim-{{ defaults.debian_base }}}
 {% endif %}
 
 ARG IMAGE_USER={{ defaults.image_user }}
@@ -36,6 +39,11 @@ ENV IQ_BRAND_NAME=${IQ_BRAND_NAME}
 ARG IQ_APP_NAME='{{ defaults.app_name }}'
 # Persist IMAGE_USER as ENV for runtime (CMD shell form, entrypoint scripts)
 ENV IMAGE_USER=${IMAGE_USER}
+# USER is never set by the container runtime. bench evaluates getpass.getuser()
+# at import time; under a UID without a passwd entry (OpenShift random UID,
+# runAsUser) that raises KeyError before any bench command runs. getpass reads
+# LOGNAME/USER before falling back to getpwuid().
+ENV USER=${IMAGE_USER}
 ENV FRAPPE_STREAM_LOGGING=1
 
 ARG UID=1000

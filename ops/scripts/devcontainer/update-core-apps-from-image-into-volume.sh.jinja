@@ -39,6 +39,9 @@ docker run --rm --name "$TMP_CONTAINER" \
 
 	  echo "Fixing ownership to ${TARGET_UID}:${TARGET_GID}..."
 	  chown -R "${TARGET_UID}:${TARGET_GID}" "$TARGET"
+
+	  echo "Removing devcontainer-initialized marker..."
+	  rm -f /mnt/apps/.devcontainer-initialized
 	'
 
 echo "Updated Core App from Image in volume $VOLUME_NAME."

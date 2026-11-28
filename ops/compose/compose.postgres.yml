@@ -14,5 +14,37 @@ services:
       # Use subdirectory to avoid conflicts with Docker volume metadata (e.g. lost+found)
       PGDATA: /var/lib/postgresql/data/pgdata
 
+  # (optional) database admin UI (pgAdmin), enabled via COMPOSE_PROFILES=...,webdb
+  # or `ops stack start <stage> webdb`.
+  #
+  # The connection has to be registered once in the UI. The values are printed by
+  # info_bench_start.sh at every start - pgAdmin cannot read them from the environment.
+  webdb:
+    image: docker.io/dpage/pgadmin4:9.18
+    restart: unless-stopped
+    profiles:
+      - webdb
+    extra_hosts:
+      # For reaching a database that runs on the host instead of in this stack.
+      - "host.docker.internal:host-gateway"
+    environment:
+      # pgAdmin refuses to start without an account. It shares the password of
+      # the site Administrator so there is one less thing to look up.
+      PGADMIN_DEFAULT_EMAIL: "${PGADMIN_EMAIL:-admin@example.com}"
+      PGADMIN_DEFAULT_PASSWORD: "${IQ_ADMIN_PW:-admin}"
+      # Otherwise every session asks for a second password before it hands out
+      # the stored server passwords.
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      # Nothing here sends mail, and the attempt only slows the start down.
+      PGADMIN_DISABLE_POSTFIX: "1"
+      # Keeps the port the same inside and outside, so the forwarded one matches
+      # what the UI believes it is reachable on.
+      PGADMIN_LISTEN_PORT: "${WEBDB_PORT:-22071}"
+    volumes:
+      - webdb-data:/var/lib/pgadmin
+    ports:
+      - "${WEBDB_PORT:-22071}:${WEBDB_PORT:-22071}"
+
 volumes:
   pg_data:
+  webdb-data:

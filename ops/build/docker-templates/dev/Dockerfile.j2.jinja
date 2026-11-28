@@ -26,6 +26,10 @@ ARG IMAGE_USER={{ defaults.image_user }}
 ARG IMAGE_GROUP={{ defaults.image_group }}
 ENV IMAGE_USER=${IMAGE_USER}
 
+# Pipes in RUN must fail loudly (hadolint DL4006): without pipefail a failing
+# producer is masked by a succeeding consumer (find | xargs below).
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ARG CUSTOM_APPS
 ARG GITHUB_USER=x-oauth-basic
 ARG GITHUB_TOKEN
@@ -62,13 +66,15 @@ COPY --chmod=0755 ops/scripts/runtime/ /usr/local/bin/
 
 # --- Setup bench and apps (single layer: install bench CLI → setup → cleanup) ---
 # pip install frappe-bench + pip uninstall in same layer → no wasted space
+# The bench-env install uses --no-deps: setup_bench_apps.py already installed bench's
+# deps, and frappe-bench pins click older than Frappe >= 16 requires.
 RUN set -ex; \
     pip install --no-cache-dir frappe-bench; \
     # Run bench setup as app user (su resets HOME correctly)
     su -s /bin/bash ${IMAGE_USER} -c "\
         set -ex; \
         {{ recipe_raw("setup_bench_apps") }}; \
-        /home/${IMAGE_USER}/bench/env/bin/pip install --no-cache-dir frappe-bench; \
+        /home/${IMAGE_USER}/bench/env/bin/pip install --no-cache-dir --no-deps frappe-bench; \
         {{ recipe_raw("cleanup_frappe") }}"; \
     # Docker patches (branding, etc.) - runs as root
     {{ recipe_raw("run_docker_patches") }}; \
@@ -92,4 +98,13 @@ WORKDIR /home/${IMAGE_USER}/bench
 
 # Add help alias
 RUN echo 'alias h="bash ~/bench/apps/{{ defaults.app_name }}/ops/scripts/runtime/help.sh"' >> ~/.bashrc
+
+# Build stamp -- MUST stay the last layer: any change in an earlier layer
+# re-executes it, so the stamp uniquely identifies this image build. The
+# preflight publishes it into the checkout (ops/env/.image-build-current)
+# and the start banner (info_bench_start.sh) compares it to catch a container
+# that still runs an older image after a rebuild.
+USER root
+RUN date -u '+%Y-%m-%d %H:%M:%S UTC' > /etc/image-build-stamp
+USER ${IMAGE_USER}
 {% endraw %}

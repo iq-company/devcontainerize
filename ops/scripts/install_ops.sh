@@ -5,7 +5,7 @@
 # in the venv's bin/ directory so that `ops` is available on PATH.
 #
 # Usage:
-#   source env/bin/activate
+#   source .venv/bin/activate
 #   bash ops/scripts/install_ops.sh          # base deps only
 #   bash ops/scripts/install_ops.sh --build  # include baker-cli for image builds
 set -euo pipefail
@@ -19,16 +19,19 @@ if [ ! -f "$OPS_PY" ]; then
 fi
 
 if [ -z "${VIRTUAL_ENV:-}" ]; then
-    echo "Error: No active virtual environment. Run 'source env/bin/activate' first." >&2
+    echo "Error: No active virtual environment. Run 'source .venv/bin/activate' first." >&2
     exit 1
 fi
 
 VENV_BIN="$VIRTUAL_ENV/bin"
 
-# Install Python dependencies
+# Install Python dependencies. The exact baker-cli pin matters twice: versions
+# before 1.2.0 ignore env_files silently, and ONE fixed version across all
+# venvs keeps image checksums reproducible. The devcontainer preflight re-runs
+# this on every start, so bumping the pin here upgrades every venv automatically.
 DEPS="click pyyaml"
 if [[ "${1:-}" == "--build" ]]; then
-    DEPS="$DEPS baker-cli"
+    DEPS="$DEPS baker-cli==1.2.0"
 fi
 echo "📦 Installing dependencies: $DEPS"
 pip install --quiet $DEPS

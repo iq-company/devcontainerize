@@ -21,7 +21,7 @@ MODE="${1:-all}"
 IMAGE_USER="${IMAGE_USER:-{{ image_user }}}"
 BENCH_PATH="/home/${IMAGE_USER}/bench"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_PATH="${BENCH_PATH}/apps/iq_core"
+APP_PATH="${BENCH_PATH}/apps/{{ app_name }}"
 READ_TOML="python3 ${APP_PATH}/ops/scripts/read_toml.py"
 
 if [ ! -f "${APP_PATH}/ops/scripts/read_toml.py" ]; then

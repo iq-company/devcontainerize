@@ -10,12 +10,17 @@ are automatically included without modifying this script.
 Usage: python3 patch_commands_init_py.py <app_name> [template_commands_dir]
 """
 
+import re
 import sys
 from pathlib import Path
 
 
-def discover_command_modules(template_commands_dir: Path) -> list[tuple[str, str]]:
-    """Discover all *_commands.py.jinja files in the template directory.
+def discover_command_modules(template_commands_dir: Path, rendered_commands_dir: Path) -> list[tuple[str, str]]:
+    """Discover all *_commands.py template files that were rendered into the app.
+
+    Template file names may be conditional (e.g.
+    "{% if default_dbms == 'postgres' %}pg_site_commands.py{% endif %}.jinja"),
+    so only modules that exist in the rendered app are returned.
 
     Returns list of tuples: (module_name, import_line)
     """
@@ -24,9 +29,14 @@ def discover_command_modules(template_commands_dir: Path) -> list[tuple[str, str
     if not template_commands_dir.exists():
         return modules
 
-    for file in template_commands_dir.glob("*_commands.py.jinja"):
+    for file in template_commands_dir.glob("*_commands.py*"):
         # e.g. "dist_commands.py.jinja" -> "dist_commands"
-        module_name = file.stem.replace(".py", "")
+        match = re.search(r"(\w+_commands)\.py", file.name)
+        if not match:
+            continue
+        module_name = match.group(1)
+        if not (rendered_commands_dir / f"{module_name}.py").exists():
+            continue
         import_line = f"from .{module_name} import commands as {module_name}"
         modules.append((module_name, import_line))
 
@@ -59,7 +69,7 @@ def main():
     original_content = content
 
     # Discover command modules from template
-    imports_to_add = discover_command_modules(template_commands_dir)
+    imports_to_add = discover_command_modules(template_commands_dir, init_path.parent)
 
     if not imports_to_add:
         print("[skip] No *_commands.py.jinja files found in template")

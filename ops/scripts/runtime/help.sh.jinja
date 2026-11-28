@@ -1,10 +1,12 @@
 #!/bin/bash
 # Cheatsheet for common development commands
 
+# Brand comes from the image ENV (Dockerfile.base)
+printf '╔══════════════════════════════════════════════════════════════════════════════╗\n'
+printf '║ %-77s║\n' "${IQ_BRAND_NAME:-{{ project_name }}} Development Cheatsheet"
+printf '╚══════════════════════════════════════════════════════════════════════════════╝\n'
+
 cat << 'EOF'
-╔══════════════════════════════════════════════════════════════════════════════╗
-║                    {{ project_name }} Development Cheatsheet                 ║
-╚══════════════════════════════════════════════════════════════════════════════╝
 
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ OPS COMMANDS (bench ops ...)                                                 │
@@ -20,6 +22,10 @@ cat << 'EOF'
 │  bench ops version             Show current version                          │
 │  bench ops version --bump      Bump version number                           │
 │  bench ops update              Updates ops commands & templates from remote  │
+│  ops stack list                List optional stacks (run on host)            │
+│  ops stack start <stage> <name> Start an optional stack (run on host)        │
+│  ops stack stop <stage> <name>  Stop an optional stack (run on host)         │
+│  bench ops stack configure     Configure a stack's app integration           │
 └──────────────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────────────┐

@@ -30,18 +30,27 @@ pipx install copier
 pip install copier
 ```
 
-### 2. Create a new project
+### 2a. Existing App
 
 ```bash
-# Navigate to your app directory
-cd ~/apps/my_frappe_app
+# Navigate to your existing app directory
+cd ~/apps/my_app_name
 
-# Run copier
+# Run copier — it detects the existing app and only adds ops infrastructure
 copier copy gh:iq-company/devcontainerize . --trust
-
-# Or with predefined answers
-copier copy gh:iq-company/devcontainerize . --data-file=copier-answers.yml --trust
 ```
+
+### 2b. New App from Scratch
+
+```bash
+# Create an empty directory and run copier
+mkdir my_new_app && cd my_new_app
+copier copy gh:iq-company/devcontainerize . --trust
+```
+
+A minimal Frappe app scaffold (`__init__.py`, `hooks.py`, `pyproject.toml`, etc.)
+is created automatically when no existing app is detected.
+On subsequent `copier update` runs, the scaffold step is skipped.
 
 ### 3. Build and run
 
@@ -49,12 +58,20 @@ The `ops` CLI can be used standalone (without bench/frappe) or via `bench ops`.
 
 **Standalone (lightweight, no frappe needed):**
 ```bash
-python3.12 -m venv env
-source env/bin/activate
-bash ops/scripts/install_ops.sh --build   # Installs ops CLI + baker-cli
+python3 -m venv .venv                     # copier creates it for new apps
+source .venv/bin/activate
+bash ops/scripts/install_ops.sh --build   # Installs ops CLI + baker-cli (pinned)
 ops dockerfile create                     # Generate Dockerfiles from templates
 ops build -t dev                          # Build dev image
 ```
+
+With `feature_devcontainer`, the last three steps are optional: the devcontainer
+preflight (`initializeCommand`) installs the ops CLI into `.venv`, renders missing
+Dockerfiles and runs `ops build -t dev` on every start. The dev tag is a content
+checksum, so this is a no-op unless an image input changed. See [Devcontainer](#devcontainer).
+
+> **Migrating from `env/`:** the host venv is now `.venv/` (the bench venv inside
+> the container is still `bench/env`). Recreate it with `python3 -m venv .venv`.
 
 > **Tip:** With [direnv](https://direnv.net) installed, the venv activates
 > automatically on `cd`. The install script runs `direnv allow` for you.
@@ -86,10 +103,10 @@ pip install -e ".[dev]"
 
 - **Reproducible Dev Environment**: Consistent environment for all developers using VSCode Dev Containers
 - **Multi-Stage Docker Builds**: Optimized for speed and size with 4 stages (base, builder, dev, release)
-- **Database Flexibility**: Support for PostgreSQL, MariaDB, and SQLite (TODO)
+- **Database Flexibility**: Support for PostgreSQL, MariaDB, and SQLite (SQLite requires Frappe `version-16`)
 - **Build Automation**: `baker-cli` for Docker builds with checksummed tags and smart caching
 - **CLI Management**: `bench ops` for template updates, version management, and releases
-- **MkDocs Integration**: Built-in documentation generation with `bench mkdocs-build`
+- **MkDocs Integration**: scaffolded `<app>/mkdocs/` project; `bench mkdocs-serve` (hot reload on http://localhost:8020, forwarded by the devcontainer) and `bench mkdocs-build` (static site in `<app>/mkdocs/dist/`). `mkdocs-material` is installed into the bench env on first use
 
 ---
 
@@ -298,10 +315,29 @@ app/
 | `project_slug` | string | `app_name` | URL/docker-safe name |
 | `image_prefix` | string | `project_slug` | Docker image prefix |
 | `default_dbms` | choice | `postgres` | Database: postgres, mariadb, sqlite |
-| `frappe_branch` | string | `version-15` | Frappe branch name (version pinning via pyproject.toml) |
+| `frappe_branch` | string | `version-15` | Frappe branch name (version pinning via pyproject.toml). `version-16` builds with Python 3.14 / Node 24 |
 | `image_user` | string | `frappe` | Docker container user |
 | `image_group` | string | `frappe` | Docker container group |
 | `site_name` | string | `app_name.local` | Development site domain |
+
+### Frappe version-16
+
+- Images use Python 3.14 and Node 24; the alpine variant therefore needs
+  `alpine_version` >= 3.23 (validated by copier).
+- SQLite (`default_dbms: sqlite`) is only available from `version-16` on (validated).
+  The database file lives in the site directory (`sites/<site>/db/`).
+- Some Frappe dependencies cannot be built in every image. copier pre-fills
+  `[tool.ops.overrides.frappe-pip-removals]` in `pyproject.toml` accordingly
+  (all imported lazily by Frappe, so only the named feature is missing):
+
+| Package | Removed when | Missing feature |
+|---------|--------------|-----------------|
+| `mysqlclient` | DBMS is not mariadb | none (MariaDB driver; the env files set `FRAPPE_PRELOAD_DATABASE_DRIVERS` to the DBMS, otherwise frappe preloads it on startup) |
+| `onnxruntime`, `rapidocr`, `sqlite-vec` | alpine | Flow Knowledge (vector store, image OCR) |
+| `plutoprint` | alpine | PlutoPrint PDF renderer (WeasyPrint is used instead) |
+| `duckdb` | alpine | DuckDB Sync doctype |
+
+Use the debian variant if you need these features.
 
 ---
 
@@ -530,9 +566,41 @@ baker rm --targets dev          # Remove local images
 
 ### Getting Started
 
-1. Open the project folder in VSCode
-2. Press `Ctrl+Shift+P` and select "Dev Containers: Reopen in Container"
-3. Wait for the container to build and start
+1. Create the host venv once: `python3 -m venv .venv` (copier does this for new apps)
+2. Open the project folder in VSCode
+3. Press `Ctrl+Shift+P` and select "Dev Containers: Reopen in Container"
+4. Wait for the image build (first start only) and the container start
+
+### Preflight (initializeCommand)
+
+`ops/scripts/devcontainer/preflight.sh` runs on the host before Compose starts.
+On failure it writes `DEVCONTAINER_ERROR.md` and opens it, instead of letting
+Compose fail with cryptic errors. It checks or does, in order:
+
+1. Docker installed and daemon reachable
+2. `.venv` exists; installs/updates the ops CLI with the pinned baker-cli
+3. Renders `ops/build/docker/Dockerfile.*` if missing
+4. `ops build -t dev` — builds only if the checksum tag is missing
+5. The image named by `IQ_IMAGE:IQ_IMAGE_TAG` exists and matches the host architecture
+6. Publishes the image build stamp to `ops/env/.image-build-current`
+
+The start banner compares that stamp with the container's own
+`/etc/image-build-stamp` and warns when the attached container still runs an
+outdated image (a plain *Reopen* does not recreate it — use *Rebuild Container*).
+
+On Apple Silicon, `ops` builds native `linux/arm64` images
+(`IQ_IMAGE_PLATFORM`, default `linux/amd64`).
+
+### App Checkout Bind
+
+The project checkout is bind-mounted to `bench/apps/<app_name>` in the `app` and
+`init` containers, so edits on the host are live. `bin/devc` runs a command in the
+running `app` container, translating the current directory:
+
+```bash
+bin/devc bench migrate
+bin/devc bench ops run-tests
+```
 
 ### Procfile Variants
 
@@ -552,10 +620,10 @@ All compose configurations use `compose.base.yml` as the universal entry point:
 
 ```yaml
 include:
-  - compose.${DBMS}.yml           # DB service (profile: db)
-  - compose.init.${DBMS}.yml      # Init service (profile: stack)
+  - compose.${DBMS}.yml           # DB service (profile: db) + its admin UI (profile: webdb)
+  - compose.init.${INIT_MODE}.yml # Init service (migrate | wait)
   - compose.stack.yml             # Production services (profile: stack)
-  - compose.with-*.yml            # Optional services
+  - compose.with-*.yml            # Optional stacks (see ops stack)
 ```
 
 ### Profile-Based Service Control
@@ -564,10 +632,10 @@ Services are controlled via **profiles**, not by selecting different compose fil
 
 | Profile | Services | Description |
 |---------|----------|-------------|
-| `db` | Database (postgres/mariadb) | When DB runs in container |
+| `db` | Database (postgres/mariadb; no-op for sqlite) | When DB runs in container |
 | `redis` | Redis cache and queue | When Redis runs in container |
 | `stack` | init, backend, frontend, workers, scheduler | Full production stack |
-| `webdb` | Database admin UI | Optional debugging tool |
+| `webdb` | Database admin UI: pgAdmin / Adminer / sqlite-web (read-only) | Optional stack, `ops stack start <stage> webdb` |
 
 ### DevContainer vs Release Stages
 
@@ -620,10 +688,11 @@ stages:
 ```
 ops/compose/
 ├── compose.base.yml              # Entry point (includes all below)
-├── compose.postgres.yml          # PostgreSQL service (profile: db)
-├── compose.mariadb.yml           # MariaDB service (profile: db)
-├── compose.init.postgres.yml     # Init for PostgreSQL (profile: stack)
-├── compose.init.mariadb.yml      # Init for MariaDB (profile: stack)
+├── compose.postgres.yml          # PostgreSQL (profile: db) + pgAdmin (profile: webdb)
+├── compose.mariadb.yml           # MariaDB (profile: db) + Adminer (profile: webdb)
+├── compose.sqlite.yml            # no-op db + sqlite-web (profile: webdb)
+├── compose.init.migrate.yml      # Init: wait for services, create site or migrate
+├── compose.init.wait.yml         # Init: wait for services only
 ├── compose.stack.yml             # Production services (profile: stack)
 └── compose.with-*.yml            # Optional services (custom profiles)
 
@@ -809,6 +878,31 @@ bench ops stage run dev
 # Via docker compose directly
 docker compose --profile ocr up
 ```
+
+### Optional Stacks (`ops stack`)
+
+A profile switched on in `COMPOSE_PROFILES` starts with every stage start. For
+services you only want now and then, register them as an **optional stack** in
+`ops/build/optional-stacks.yml` and manage them per stage — the core stage is
+never touched:
+
+```bash
+ops stack list                          # registered stacks
+ops stack show webdb                    # one definition
+ops stack start dev webdb [--build]     # up -d the entry service (+ depends_on)
+ops stack stop dev webdb                # stop, keep containers and data
+ops stack clean dev webdb --volumes -y  # remove containers and the stack's volumes
+bench ops stack configure dev <stack>   # inside the container: app integration hook
+```
+
+A registry entry names the profile, the entry service, all services (the only
+ones `stop`/`clean` touch), the named volumes `clean --volumes` may delete (never
+shared ones like `sites`), secret files, and optional `prepare` (host, before
+start) and `configure` (bench) hooks. Hook arguments may use `{site}`, `{stage}`
+and any variable of the stage's env files, e.g. `{WEBDB_PORT}`. The template ships
+the `webdb` stack plus a commented `sample` entry matching
+`compose.with-optional-service.example.yml`. The file is not overwritten by
+`copier update`.
 
 ---
 

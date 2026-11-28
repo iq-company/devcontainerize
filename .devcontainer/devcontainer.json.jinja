@@ -5,6 +5,7 @@
 		"vscode": {
 			"extensions": [
 				"ms-python.python",
+				"ms-python.debugpy",
 				"ms-vscode.live-server",
 				"grapecity.gc-excelviewer",
 				"mtxr.sqltools",
@@ -13,6 +14,8 @@
 			"settings": {
 				"remote.autoForwardPorts": false,
 				"remote.restoreForwardedPorts": false,
+				// the repo sits two levels below the workspace root, past the default scan depth
+				"git.scanRepositories": ["apps/{{ app_name }}"],
 				"terminal.integrated.profiles.linux": {
 					"bash": {
 						"path": "/bin/bash"
@@ -28,25 +31,34 @@
 		"./compose.dev.override.yml"
 	],
 	"service": "app",
-	"forwardPorts": [8000, 9000],
+	"forwardPorts": [8000, 9000{% if feature_mkdocs %}, 8020{% endif %}],
 	"portsAttributes": {
 		"8000": {
 			"label": "Web Application",
-			"onAutoForward": "openBrowser"
+			"onAutoForward": "openBrowser",
+			"requireLocalPort": true
 		},
 		"9000": {
 			"label": "SocketIO",
-			"onAutoForward": "silent"
-		}
+			"onAutoForward": "silent",
+			// the browser connects to exactly this port (socketio_port); a stale
+			// forward from another window must fail loudly, not silently
+			"requireLocalPort": true
+		}{% if feature_mkdocs %},
+		"8020": {
+			"label": "Docs (bench mkdocs-serve)",
+			"onAutoForward": "openBrowser"
+		}{% endif %}
 	},
 	"workspaceFolder": "/home/{{ image_user }}/bench",
-	"initializeCommand": "bash -c \"${localWorkspaceFolder}/ops/scripts/devcontainer/preflight.sh && ${localWorkspaceFolder}/ops/scripts/devcontainer/init_env_files {{ default_dbms }}\"",
+	// init_env_files first: preflight reads the image name from the env files it creates
+	"initializeCommand": "bash -c \"${localWorkspaceFolder}/ops/scripts/devcontainer/init_env_files {{ default_dbms }} && ${localWorkspaceFolder}/ops/scripts/devcontainer/preflight.sh\"",
 	"postStartCommand": "bash apps/{{ app_name }}/ops/scripts/devcontainer/post_start.sh",
 	"shutdownAction": "stopCompose", // stop containers on vscode window close
 	"mounts": [
 		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.ssh,target=/home/{{ image_user }}/.ssh,type=bind,consistency=delegated",
 		"source=${localWorkspaceFolder}/.devcontainer,target=/home/{{ image_user }}/bench/.devcontainer,type=bind,consistency=delegated",
-		"source=${localWorkspaceFolder}/.devcontainer/.vscode,target=/home/{{ image_user }}/bench/.vscode,type=bind,consistency=delegated",
-		"source=${localWorkspaceFolder},target=/home/{{ image_user }}/bench/apps/{{ app_name }},type=bind,consistency=delegated"
+		"source=${localWorkspaceFolder}/.devcontainer/.vscode,target=/home/{{ image_user }}/bench/.vscode,type=bind,consistency=delegated"
+		// checkout bind onto apps/{{ app_name }} lives in compose.dev.override.yml (all services)
 	]
 }

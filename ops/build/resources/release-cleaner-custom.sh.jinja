@@ -28,7 +28,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$SCRIPT_DIR/../../scripts/read_toml.py" ]; then
     READ_TOML="python3 $SCRIPT_DIR/../../scripts/read_toml.py"
 else
-    READ_TOML="python3 ${BENCH_PATH}/apps/iq_core/ops/scripts/read_toml.py"
+    READ_TOML="python3 ${BENCH_PATH}/apps/{{ app_name }}/ops/scripts/read_toml.py"
 fi
 
 cleanup_app_custom() {

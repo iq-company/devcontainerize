@@ -10,7 +10,6 @@
 
 x-backend-defaults: &backend_defaults
   image: ${IQ_IMAGE:-{{ image_prefix }}-release}:${IQ_IMAGE_TAG:-latest}
-  platform: linux/amd64
   profiles:
     - stack
   volumes:

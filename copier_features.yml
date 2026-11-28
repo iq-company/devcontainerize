@@ -3,10 +3,12 @@ devcontainer:
   - "Dockerfile.devcontainer"
   - "ops/scripts/devcontainer/"
   - "ops/scripts/runtime/"
+  - "bin/devc"
 image_creation:
   - "ops/build/"
   - "ops/scripts/release/"
-mkdocs: []
+mkdocs:
+  - "*/mkdocs"
 # image_ops:
 #   - "ops/compose"
 # ci_changelog:

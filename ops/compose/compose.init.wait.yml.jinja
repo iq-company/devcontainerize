@@ -12,8 +12,7 @@
 
 services:
   init:
-    image: ${IQ_IMAGE:-iq-release}:${IQ_IMAGE_TAG:-latest}
-    platform: linux/amd64
+    image: ${IQ_IMAGE:-{{ image_prefix }}-release}:${IQ_IMAGE_TAG:-latest}
     env_file:
       - ../env/.env
       - ../env/${STAGE_ENV_FILE:-.env.dev}

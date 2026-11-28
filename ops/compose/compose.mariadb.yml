@@ -4,7 +4,6 @@ services:
     profiles:
       - db
     restart: on-failure
-    platform: linux/amd64
     command:
       - "--character-set-server=utf8mb4"
       - "--collation-server=utf8mb4_unicode_ci"
@@ -19,6 +18,18 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  # (optional) database admin UI (Adminer), enabled via COMPOSE_PROFILES=...,webdb
+  # or `ops stack start <stage> webdb`. Log in with server "db" and the stage's DB_* values.
+  webdb:
+    image: docker.io/library/adminer:5
+    restart: unless-stopped
+    profiles:
+      - webdb
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "${WEBDB_PORT:-22071}:8080"
 
 volumes:
   mariadb_data:

@@ -39,9 +39,16 @@ def main():
         except Exception:
             pass
 
+    # copier runs tasks with the system python; baker-cli lives in the project venv
+    python = sys.executable
+    for candidate in (dst_path / ".venv" / "bin" / "python",):
+        if candidate.exists():
+            python = str(candidate)
+            break
+
     try:
         cmd = [
-            sys.executable, "-m", "baker_cli", "gen-docker",
+            python, "-m", "baker_cli", "gen-docker",
             "--settings", str(settings_file),
             "--variant", variant
         ]

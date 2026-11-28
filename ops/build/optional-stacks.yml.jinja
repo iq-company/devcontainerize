@@ -1,0 +1,60 @@
+# Optional Compose stacks managed by `ops stack`.
+#
+# A stack is always scoped to a stage. The stage supplies the Compose entry file,
+# env files and COMPOSE_PROJECT_NAME; this registry supplies the narrower service,
+# volume and secret scope needed for safe start/stop/clean operations.
+#
+#   ops stack list
+#   ops stack start <stage> <stack> [--build]
+#   ops stack stop <stage> <stack>
+#   ops stack clean <stage> <stack> [--volumes [--secrets]] [-y]
+#   bench ops stack configure <stage> <stack>   # inside the DevContainer
+#
+# Fields:
+#   profile        Compose profile of the stack's services
+#   entry_service  service passed to `docker compose up` (pulls in its depends_on)
+#   services       every service of the stack (stop/clean only touch these)
+#   volumes        named volumes deleted by `clean --volumes` - never list shared
+#                  volumes such as `sites` or `apps`
+#   secrets        files (relative to the app root) deleted by `clean --secrets`
+#   prepare        hook run on the host before start (e.g. generate secrets)
+#   configure      hook run by `bench ops stack configure` (e.g. create API keys)
+#   require_secrets_before_start / configure_requires_secrets   guard flags
+#
+# Hooks: {kind: python|bash, script: <path>, working_directory: app|bench,
+#         arguments: [...], environment: {...}}. Arguments and environment values
+# may use {site}, {stage} and any variable of the stage's env files, e.g. {WEBDB_PORT}.
+stacks:
+  # Database admin UI for the stage's DBMS (defined in compose.<dbms>.yml)
+  webdb:
+    profile: webdb
+    entry_service: webdb
+    services:
+      - webdb
+{%- if default_dbms == 'postgres' %}
+    volumes:
+      - webdb-data
+{%- else %}
+    # sqlite-web/Adminer keep no state. The SQLite database lives in the shared
+    # `sites` volume, which an optional stack must never delete.
+    volumes: []
+{%- endif %}
+
+  # sample:
+  #   profile: sample
+  #   entry_service: sample-service
+  #   services:
+  #     - sample-service
+  #   volumes:
+  #     - sample-data
+  #   secrets:
+  #     - ops/compose/sample/secrets/sample.env
+  #   prepare:
+  #     kind: python
+  #     script: ops/scripts/runtime/sample/generate_secrets.py
+  #   configure:
+  #     kind: bash
+  #     script: ops/scripts/runtime/sample/configure.sh
+  #     working_directory: bench
+  #     arguments:
+  #       - "{site}"

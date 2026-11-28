@@ -91,11 +91,17 @@ recipes:
           git jq vim gcc libbz2-dev cmake libtool m4 automake \
           build-essential wget libreadline-dev zlib1g-dev libssl-dev \
           wkhtmltopdf xvfb libfontconfig
+    # No python3-dev: the python:*-alpine image ships its headers, and the apk
+    # package would pull Alpine's own python3 into /usr/bin -- which is on PATH
+    # before /usr/local/bin here (NVM_DIR/versions/node/vX symlinks to /usr), so
+    # bench would build its env with the wrong interpreter.
+    # flock: the Cursor/VS Code server installer needs util-linux flock (-w);
+    # BusyBox flock lacks it and the devcontainer never connects.
     alpine: |
       apk add --no-cache \
           git jq vim gcc musl-dev bzip2-dev cmake libtool m4 automake \
           make wget readline-dev zlib-dev openssl-dev \
-          python3-dev linux-headers libffi-dev; \
+          linux-headers libffi-dev flock; \
       apk add --no-cache --repository http://dl-cdn.alpinelinux.org/alpine/edge/testing hurl
 
   # --- Setup bench apps ---
@@ -179,7 +185,7 @@ recipes:
         echo "Missing app {{ app_name }}"; \
         exit 1; \
       fi; \
-      if ! grep -q "Starting {{ project_name }}" "/home/{{ image_user }}/bench/apps/frappe/frappe/desk/page/setup_wizard/setup_wizard.js"; then \
+      if grep -q 'Starting Frappe \.\.\.' "/home/{{ image_user }}/bench/apps/frappe/frappe/desk/page/setup_wizard/setup_wizard.js"; then \
         echo "docker-patches.sh might not have run completely"; \
         exit 1; \
       fi

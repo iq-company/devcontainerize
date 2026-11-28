@@ -1,13 +1,15 @@
-# Example: How to add optional services to your compose setup
+# Example: How to add an optional stack to your compose setup
 #
-# 1. Copy this file and rename it (e.g., compose.with-ocr-ext.yml)
-# 2. Define your service with a profile (so it doesn't start by default)
-# 3. Add a reference to your file in compose.base.yml:
+# 1. Copy this file and rename it (e.g., compose.with-sample.yml)
+# 2. Define your services behind a profile (so they don't start by default)
+# 3. Include your file in compose.base.yml:
 #    include:
-#      - ./compose.with-your-service.yml
-#      - ./compose.${DBMS:-postgres}.yml
-#
-# 4. Start with profile: docker compose --profile sample up
+#      - ./compose.with-sample.yml
+# 4. Register the stack in ops/build/optional-stacks.yml (see the commented
+#    "sample" entry there), then manage it per stage:
+#      ops stack start dev sample
+#      ops stack stop dev sample
+#      ops stack clean dev sample --volumes
 #
 # Services with profiles only start when explicitly requested.
 # See: https://docs.docker.com/compose/profiles/

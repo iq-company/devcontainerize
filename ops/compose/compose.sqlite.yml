@@ -1,29 +1,36 @@
 # =============================================================================
-# SQLite "database service" - creates DB file if not exists
+# SQLite (Frappe version-16+)
 # =============================================================================
-# This is a dummy service that ensures the SQLite file exists.
-# It runs once, creates the file if needed, then exits.
-# This allows depends_on: db to work consistently across all DBMS types.
+# Frappe keeps the database file inside the site directory
+# (sites/<site>/db/<db_name>.db), so it lives in the shared "sites" volume and
+# needs no server and no volume of its own.
+#
+# The "db" service is a no-op placeholder so the "db" profile and
+# depends_on: db work the same way for every DBMS.
 
 services:
   db:
     image: busybox
-    platform: linux/amd64
     profiles:
       - db
-    volumes:
-      - sqlite-data:/data
-    command: |
-      sh -c "
-        DB_PATH=/data/${COMPOSE_PROJECT_NAME:-sqlite-data}.db
-        if [ ! -f \"$$DB_PATH\" ]; then
-          touch \"$$DB_PATH\"
-          echo \"Created SQLite database: $$DB_PATH\"
-        else
-          echo \"SQLite database exists: $$DB_PATH\"
-        fi
-      "
+    command: ["true"]
     restart: "no"
 
-volumes:
-  sqlite-data:
+  # (optional) database admin UI (sqlite-web), enabled via COMPOSE_PROFILES=...,webdb
+  # or `ops stack start <stage> webdb`. Opens the site database read-only: writes
+  # from a second process would compete with the bench processes for the file lock.
+  # The volume itself stays writable: Frappe runs SQLite in WAL mode, where even a
+  # reader has to update the shared-memory index (<db>.db-shm).
+  webdb:
+    image: docker.io/coleifer/sqlite-web:latest
+    restart: unless-stopped
+    profiles:
+      - webdb
+    volumes:
+      - sites:/sites
+    entrypoint: ["sh", "-c"]
+    # The file name is Frappe's generated db_name, hence the glob.
+    command:
+      - exec sqlite_web --read-only --no-browser -H 0.0.0.0 -p 8080 /sites/${IQ_SITE_NAME}/db/*.db
+    ports:
+      - "${WEBDB_PORT:-22071}:8080"
