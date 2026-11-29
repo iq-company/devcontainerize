@@ -314,6 +314,49 @@ if old in src:
 PY
 fi
 
+# --- Global search indexing on SQLite (sync_values has no SQLite branch) ---
+# The scheduler job sync_global_search moves saved documents from the redis queue
+# into __global_search; on SQLite it raised NotImplementedError and the queued
+# items were lost. FTS5 tables have no unique key, so rows are replaced by
+# deleting them first.
+# Fixed upstream in frappe#42984 (backport #48383, version-16-hotfix after v16.61.0).
+GLOBAL_SEARCH_PY="$FRAPPE_TARGET_DIR/frappe/utils/global_search.py"
+if ! grep -q "db_type_is.SQLITE" "$FRAPPE_TARGET_DIR/frappe/query_builder/utils.py" 2>/dev/null; then
+    :  # frappe without SQLite support (version-15)
+elif grep -q "patched by frappe-patches.sh: FTS5 has no unique key" "$GLOBAL_SEARCH_PY"; then
+    :  # already applied
+elif ! grep -q "^def sync_values(values: list):$" "$GLOBAL_SEARCH_PY" \
+    || sed -n '/^def sync_values/,/^def /p' "$GLOBAL_SEARCH_PY" | grep -q '"sqlite"'; then
+    patch_obsolete "SQLite global search indexing" "fixed upstream in frappe#42984"
+else
+    echo "Adding SQLite branch to global search sync_values..."
+    python3 - "$GLOBAL_SEARCH_PY" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+src = path.read_text()
+old = "def sync_values(values: list):\n\tfrom pypika.terms import Values\n"
+if old not in src:
+    sys.exit("frappe-patches.sh: unexpected sync_values in " + str(path))
+src = src.replace(old, old + '''
+	if frappe.db.db_type == "sqlite":
+		# patched by frappe-patches.sh: FTS5 has no unique key to upsert on
+		for value in values:
+			frappe.db.sql(
+				'DELETE FROM "__global_search" WHERE "doctype" = %s AND "name" = %s', (value[0], value[1])
+			)
+			frappe.db.sql(
+				'INSERT INTO "__global_search" ("doctype", "name", "content", "published", "title", "route") '
+				"VALUES (%s, %s, %s, %s, %s, %s)",
+				tuple(value),
+			)
+		return
+''', 1)
+path.write_text(src)
+PY
+fi
+
 # =============================================================================
 # 5. Stub download_frappe_assets (broken on Alpine ash, not needed)
 # =============================================================================
