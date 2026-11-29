@@ -53,16 +53,84 @@ def ensure_default_module(app_dir: Path, app_name: str, project_name: str) -> No
         print(f"[patch] Replaced scaffold module '{current_module}' with '{app_name}'")
 
 
+def ensure_dock(app_dir: Path, app_name: str, project_name: str) -> None:
+    """Ship a `Dock` for the app's module (v16+): it is the app's only way onto the desk rail.
+
+    The entry opens the module's sidebar, which frappe computes from the module's content until
+    the app ships a `Sidebar` of its own. Skipped when the app already has a dock or more than
+    one module, where the right entries are the app's call.
+    """
+    if (app_dir / "dock").exists():
+        return
+
+    modules_txt = app_dir / "modules.txt"
+    modules = [line.strip() for line in modules_txt.read_text().splitlines() if line.strip()] if modules_txt.exists() else []
+    if len(modules) != 1:
+        return
+
+    import json
+    from datetime import datetime
+
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+    dock_dir = app_dir / "dock" / app_name
+    dock_dir.mkdir(parents=True, exist_ok=True)
+    (dock_dir / f"{app_name}.json").write_text(json.dumps({
+        "app": app_name,
+        "creation": now,
+        "docstatus": 0,
+        "doctype": "Dock",
+        "idx": 0,
+        "items": [{
+            "added": 0,
+            "hidden": 0,
+            "icon": "layout-grid",
+            "link_to": modules[0],
+            "link_type": "Sidebar",
+            "title": project_name,
+        }],
+        "modified": now,
+        "modified_by": "Administrator",
+        "name": app_name,
+        "owner": "Administrator",
+        "standard": 1,
+        "user": "",
+    }, indent=1) + "\n")
+    print(f"[scaffold] Created dock {dock_dir.relative_to(app_dir.parent)}/{app_name}.json")
+
+
+def desk_scope_hooks(app_name: str) -> str:
+    return (
+        f'\n'
+        f'# Desk scope: users without an exempt role see only these modules in the desk.\n'
+        f'# Additive across the apps of a site; see {app_name}.setup.desk_scope.\n'
+        f'desk_module_whitelist = ["{app_name}"]\n'
+        f'# desk_scope_exempt_roles = []  # System Manager is always exempt\n'
+        f'\n'
+        f'after_install = ["{app_name}.setup.desk_scope.sync_desk_scope"]\n'
+        f'after_migrate = ["{app_name}.setup.desk_scope.sync_desk_scope"]\n'
+        f'\n'
+        f'doc_events = {{\n'
+        f'    "User": {{"before_validate": "{app_name}.setup.desk_scope.on_user_update"}},\n'
+        f'}}\n'
+    )
+
+
 def main():
     if len(sys.argv) < 4:
-        print("Usage: scaffold_new_app.py <app_name> <project_name> <author_name>")
+        print("Usage: scaffold_new_app.py <app_name> <project_name> <author_name> [feature_desk_scope]")
         sys.exit(1)
 
     app_name = sys.argv[1]
     project_name = sys.argv[2]
     author_name = sys.argv[3]
+    desk_scope = len(sys.argv) > 4 and sys.argv[4].lower() == "true"
 
     app_dir = Path(app_name)
+
+    # copier creates the directory even when the desk scope files are switched off
+    setup_dir = app_dir / "setup"
+    if setup_dir.is_dir() and not any(setup_dir.iterdir()):
+        setup_dir.rmdir()
 
     indicators = [
         app_dir / "__init__.py",
@@ -75,6 +143,11 @@ def main():
     if any(f.exists() for f in indicators):
         found = [str(f) for f in indicators if f.exists()]
         ensure_default_module(app_dir, app_name, project_name)
+        ensure_dock(app_dir, app_name, project_name)
+        hooks_py = app_dir / "hooks.py"
+        if desk_scope and hooks_py.exists() and "desk_module_whitelist" not in hooks_py.read_text():
+            print(f"[hint] feature_desk_scope is on, but {hooks_py} does not wire it yet. Add:")
+            print(desk_scope_hooks(app_name))
         print(f"[skip] App already exists (found: {', '.join(found)})")
         return
 
@@ -121,7 +194,9 @@ def main():
         f'        "route": "/desk",\n'
         f'    }}\n'
         f']\n'
+        + (desk_scope_hooks(app_name) if desk_scope else "")
     )
+    ensure_dock(app_dir, app_name, project_name)
 
     # {app_name}/public/logo.svg — referenced by add_to_apps_screen
     initial = (project_name.strip()[:1] or app_name[:1]).upper()

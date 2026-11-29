@@ -1,0 +1,110 @@
+"""Desk scope: show a site's users only the modules its apps ask for.
+
+An app declares the modules it offers in `hooks.py`:
+
+	desk_module_whitelist = ["My Module"]
+	desk_scope_exempt_roles = ["My Admin"]  # optional, System Manager is always exempt
+
+Both hooks are additive across the apps of a site. Every other module is blocked through one
+generated `Module Profile`, which `User.validate_allowed_modules` copies onto each linked user.
+With no whitelist on the site nothing is blocked, and a profile left from an earlier whitelist is
+taken off everyone again.
+
+This is navigation reach, not permission. It hides the way to a document, never the document:
+who may read what stays with roles and DocPerms. A `Sidebar` shipped by the app may still link a
+doctype from a blocked module (e.g. `Data Import` from `Core`), it is filtered by read permission.
+"""
+
+import frappe
+
+MODULE_PROFILE = "Site Scope"
+
+# Never scoped: the Administrator, the way back into a site whose whitelist locked out everything,
+# and these roles, so that someone still administers the framework side of the site.
+DEFAULT_EXEMPT_ROLES = {"System Manager"}
+
+
+def get_whitelist() -> set[str]:
+	return set(frappe.get_hooks("desk_module_whitelist") or [])
+
+
+def get_exempt_roles() -> set[str]:
+	return DEFAULT_EXEMPT_ROLES | set(frappe.get_hooks("desk_scope_exempt_roles") or [])
+
+
+def is_scoped(user) -> bool:
+	if user.name == "Administrator" or user.user_type != "System User":
+		return False
+
+	return not (get_exempt_roles() & {row.role for row in user.roles})
+
+
+def sync_desk_scope():
+	"""Rebuild the generated profile and bring every user in line with it.
+
+	Runs on install and migrate, so the block list follows the site: a module that arrives with a
+	new app is blocked without anybody editing a list by hand.
+	"""
+	whitelist = get_whitelist()
+	if whitelist:
+		blocked = sorted(set(frappe.get_all("Module Def", pluck="name")) - whitelist)
+		write_module_profile(blocked)
+	elif not frappe.db.exists("Module Profile", MODULE_PROFILE):
+		return
+
+	for name in frappe.get_all(
+		"User", filters={"user_type": "System User", "name": ("!=", "Administrator")}, pluck="name"
+	):
+		user = frappe.get_doc("User", name)
+		if apply_scope(user):
+			user.save(ignore_permissions=True)
+
+	if not whitelist and not frappe.db.exists("User", {"module_profile": MODULE_PROFILE}):
+		frappe.delete_doc("Module Profile", MODULE_PROFILE, ignore_permissions=True)
+
+
+def write_module_profile(blocked: list[str]):
+	profile = (
+		frappe.get_doc("Module Profile", MODULE_PROFILE)
+		if frappe.db.exists("Module Profile", MODULE_PROFILE)
+		else frappe.new_doc("Module Profile", module_profile_name=MODULE_PROFILE)
+	)
+
+	if [row.module for row in profile.block_modules] == blocked:
+		return
+
+	profile.set("block_modules", [{"module": module} for module in blocked])
+	profile.save(ignore_permissions=True)
+
+
+def apply_scope(user) -> bool:
+	"""Link or unlink the generated profile on one user, returning whether anything changed.
+
+	A profile someone set by hand is left alone: they meant it, and overwriting it on every migrate
+	would make that setting impossible to keep. Only the generated one is ever taken off, e.g. when
+	the user gains an exempt role or the site drops its whitelist.
+	"""
+	wanted = (
+		bool(get_whitelist()) and is_scoped(user) and frappe.db.exists("Module Profile", MODULE_PROFILE)
+	)
+
+	if wanted and not user.module_profile:
+		user.module_profile = MODULE_PROFILE
+		return True
+
+	if not wanted and user.module_profile == MODULE_PROFILE:
+		user.module_profile = None
+		# validate_allowed_modules only copies rows while a profile is linked
+		user.set("block_modules", [])
+		return True
+
+	return False
+
+
+def on_user_update(doc, method=None):
+	"""Scope a user the moment they are created or their roles change, not on the next migrate.
+
+	Wired to `before_validate`, because `User.validate_allowed_modules` copies the profile's rows
+	during `validate`. Linked any later, the user would carry a profile that blocks nothing.
+	"""
+	apply_scope(doc)

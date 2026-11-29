@@ -9,6 +9,8 @@ image_creation:
   - "ops/scripts/release/"
 mkdocs:
   - "*/mkdocs"
+desk_scope:
+  - "*/setup/desk_scope.py"
 # image_ops:
 #   - "ops/compose"
 # ci_changelog:

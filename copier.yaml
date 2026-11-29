@@ -84,7 +84,7 @@ alpine_version:
     {% endif %}
 
 _tasks:
-  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/scaffold_new_app.py\" {{ app_name }} \"{{ project_name }}\" \"{{ author_name }}\""
+  - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/scaffold_new_app.py\" {{ app_name }} \"{{ project_name }}\" \"{{ author_name }}\" {{ feature_desk_scope }}"
   - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/patch_commands_init_py.py\" {{ app_name }} \"{{ _copier_conf.src_path }}\""
   - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/patch_hooks_py.py\" {{ app_name }}"
   - "\"{{ _copier_python }}\" \"{{ _copier_conf.src_path }}/ops/copier/update_feature_skips.py\" \"{{ _copier_conf.dst_path }}\" \"{{ _copier_conf.src_path }}/copier_features.yml\""
@@ -98,6 +98,8 @@ _tasks:
 _skip_if_exists:
   - "{{ app_name }}/commands/__init__.py"
   - "{{ app_name }}/ops_hooks.py"
+  - "{{ app_name }}/setup/__init__.py"
+  - "{{ app_name }}/setup/desk_scope.py"
   - ".devcontainer/launch.json"
   - ".vscode/tasks.json"
   - ".vscode/settings.json"
@@ -130,6 +132,11 @@ feature_mkdocs:
   default: true
   when: "{{ feature_image_creation is true }}"
   help: "Enable mkdocs generation support?"
+
+feature_desk_scope:
+  type: bool
+  default: false
+  help: "Show only this app's module in the desk (for users without an exempt role)?"
 
 # feature_image_ops:
 #   type: bool

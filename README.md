@@ -98,6 +98,7 @@ pip install -e ".[dev]"
 | `feature_devcontainer` | VSCode Dev Containers support | `true` |
 | `feature_image_creation` | Dockerfile generation | `true` |
 | `feature_mkdocs` | MkDocs documentation generation | `true` |
+| `feature_desk_scope` | Desk shows only the app's module (v16, via a generated `Module Profile`) | `false` |
 
 ### Core Features
 
@@ -107,6 +108,8 @@ pip install -e ".[dev]"
 - **Build Automation**: `baker-cli` for Docker builds with checksummed tags and smart caching
 - **CLI Management**: `bench ops` for template updates, version management, and releases
 - **MkDocs Integration**: scaffolded `<app>/mkdocs/` project; `bench mkdocs-serve` (hot reload on http://localhost:8020, forwarded by the devcontainer) and `bench mkdocs-build` (static site in `<app>/mkdocs/dist/`). `mkdocs-material` is installed into the bench env on first use
+- **Desk Rail (v16)**: new apps ship a `Dock` (`<app>/dock/<app>/<app>.json`) whose entry opens the module's sidebar; without one the app is listed under "All apps" but has no rail in the desk
+- **Desk Scope** (`feature_desk_scope`): `<app>/setup/desk_scope.py` blocks every module outside the `desk_module_whitelist` hook for users without an exempt role (System Manager, plus the `desk_scope_exempt_roles` hook). Navigation reach only, permissions stay with DocPerms. Removing the whitelist undoes it on the next migrate. The hooks are written into `hooks.py` for new apps only; for existing apps the copier run prints the lines to add
 
 ---
 
