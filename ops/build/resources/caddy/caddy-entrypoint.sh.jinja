@@ -10,6 +10,19 @@
 #   3. Auto-HTTPS         → remove "auto_https off" in Caddyfile, use a domain
 set -e
 
+# --- Socket.IO API routing ---
+# =1 (default): socket.io authenticates directly against the backend container
+# =0: socket.io reaches backend via the reverse proxy (needs resolvable DNS)
+if [ "${SOCKETIO_INTERNAL_ROUTING:-1}" = "1" ]; then
+  export SOCKETIO_HOST="${BACKEND:-backend:8000}"
+  export SOCKETIO_ORIGIN="http://${BACKEND:-backend:8000}"
+else
+  _site="${FRAPPE_SITE_NAME:-${IQ_SITE_NAME:-localhost}}"
+  export SOCKETIO_HOST="${SOCKETIO_HOST:-$_site}"
+  export SOCKETIO_ORIGIN="${SOCKETIO_ORIGIN:-http://$_site}"
+fi
+
+# --- TLS ---
 TLS_PATH="${TLS_PATH:-/etc/caddy/tls}"
 TLS_SNIPPET="/etc/caddy/tls.caddy"
 
