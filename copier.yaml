@@ -153,8 +153,9 @@ feature_desk_scope:
 _exclude:
   - "**/.git"
   - "**/.git/**"
-  - .gitignore
-  - .gitattributes
+  # root only: ops/.gitignore and .devcontainer/.gitignore belong to the project
+  - /.gitignore
+  - /.gitattributes
   - .github/
   - ops/copier/
   - tests/

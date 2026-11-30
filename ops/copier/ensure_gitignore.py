@@ -18,6 +18,7 @@ def wanted_entries(app_name: str, mkdocs: bool) -> list[tuple[str, list[str]]]:
         # no bare build/ or dist/: that would also hide ops/build/
         ("", [".DS_Store", "*.pyc", "*.egg-info", "*.swp", "tags", "__pycache__/", "node_modules/"]),
         ("# host venv for the ops CLI (ops/scripts/install_ops.sh)", [".venv/"]),
+        ("# js/css bundles written by 'bench build'", [f"{app_name}/public/dist/"]),
     ]
     if mkdocs:
         sections.append((
