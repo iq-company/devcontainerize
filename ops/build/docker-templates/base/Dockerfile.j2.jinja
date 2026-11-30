@@ -71,9 +71,8 @@ RUN set -ex; \
     {{ recipe_raw("cleanup_base") }}
 {% endif %}
 
-COPY --chown=${IMAGE_USER}:${IMAGE_GROUP} --chmod=0644 ops/build/resources/nginx/nginx-template.conf /templates/nginx/{{ project_slug }}.conf.template
-COPY --chown=${IMAGE_USER}:${IMAGE_GROUP} --chmod=0755 ops/build/resources/nginx/nginx-entrypoint.sh /usr/local/bin/nginx-entrypoint.sh
-COPY --chown=${IMAGE_USER}:${IMAGE_GROUP} --chmod=0644 ops/build/resources/nginx/nginx.conf /etc/nginx/nginx.conf
+# Caddy runs as a sidecar (caddy:2-alpine) — not part of the app image.
+# See ops/compose/compose.stack.yml and ops/build/resources/caddy/Caddyfile.
 COPY --chown=${IMAGE_USER}:${IMAGE_GROUP} ops/build/resources/gunicorn/gunicorn.conf.py /srv/gunicorn.conf.py
 {% if base_variant == "alpine" %}
 # Alpine: wait-for-it not available as package, use local copy

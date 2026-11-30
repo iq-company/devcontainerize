@@ -1,0 +1,24 @@
+#!/bin/sh
+# Caddy entrypoint for {{ project_name }}
+#
+# Generates /etc/caddy/tls.caddy (imported by the Caddyfile) based on
+# whether TLS certificates are mounted, then starts Caddy.
+#
+# Three scenarios:
+#   1. Certs at TLS_PATH  → HTTPS with those certs (k8s private CA, manual)
+#   2. No certs           → plain HTTP (behind encrypted mesh or LB)
+#   3. Auto-HTTPS         → remove "auto_https off" in Caddyfile, use a domain
+set -e
+
+TLS_PATH="${TLS_PATH:-/etc/caddy/tls}"
+TLS_SNIPPET="/etc/caddy/tls.caddy"
+
+if [ -f "$TLS_PATH/tls.crt" ] && [ -f "$TLS_PATH/tls.key" ]; then
+  echo "tls $TLS_PATH/tls.crt $TLS_PATH/tls.key" > "$TLS_SNIPPET"
+  echo "[caddy] TLS enabled with certs from $TLS_PATH"
+else
+  echo "# no certificates found — plain HTTP" > "$TLS_SNIPPET"
+  echo "[caddy] Serving plain HTTP (no certs at $TLS_PATH)"
+fi
+
+exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

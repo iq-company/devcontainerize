@@ -42,10 +42,6 @@ ARG IMAGE_GROUP={{ defaults.image_group }}
 
 USER root
 
-# Nginx dirs are created in base image - just ensure permissions for this user
-# (needed if base was built with different UID/GID)
-RUN chown -R ${IMAGE_USER}:${IMAGE_GROUP} /etc/nginx /var/log/nginx /run/nginx /var/lib/nginx /templates 2>/dev/null || true
-
 RUN find /home/${IMAGE_USER}/bench/sites_assets/ -type d -print0 | xargs -0 -r chmod 775 ; \
     find /home/${IMAGE_USER}/bench/sites_assets/ -type f -print0 | xargs -0 -r chmod 644
 
@@ -64,11 +60,6 @@ COPY --from=cleaner --chown=${IMAGE_USER}:${IMAGE_GROUP} /home/${IMAGE_USER}/ben
 # Overlay pre-built documentation (from throwaway docs stage — zero pip residue)
 COPY --from=docs --chown=${IMAGE_USER}:${IMAGE_GROUP} /home/${IMAGE_USER}/bench/apps/{{ defaults.app_name }}/{{ defaults.app_name }}/mkdocs/dist /home/${IMAGE_USER}/bench/apps/{{ defaults.app_name }}/{{ defaults.app_name }}/mkdocs/dist
 {% endraw %}{% endif %}{% raw %}
-{% if base_variant == "debian" %}
-# Debian: Copy compiled nginx and pcre2
-COPY --from=cleaner --chown=${IMAGE_USER}:${IMAGE_GROUP} /opt/nginx/ /opt/nginx/
-COPY --from=cleaner --chown=${IMAGE_USER}:${IMAGE_GROUP} /opt/pcre2/* /opt/pcre2/
-{% endif %}
 
 # Fix venv symlinks to use this image's Python (DEV image may have different paths)
 # Then reinstall bench CLI to fix shebangs in entry point scripts (--no-deps: keep

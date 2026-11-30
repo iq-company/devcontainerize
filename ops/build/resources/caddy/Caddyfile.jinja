@@ -1,0 +1,91 @@
+# Frappe reverse-proxy — {{ project_name }}
+#
+# Runs as a sidecar container (caddy:2-alpine) with caddy-entrypoint.sh.
+# Env vars are set in compose.stack.yml and read natively by Caddy.
+#
+# TLS is detected at startup by the entrypoint: when certificates are mounted
+# at TLS_PATH (/etc/caddy/tls/ by default), Caddy serves HTTPS; otherwise
+# plain HTTP.  For automatic Let's Encrypt certificates, replace the port
+# listener below with the domain name and remove "auto_https off".
+#
+# X-Accel-Redirect (protected file serving) is not enabled.
+# Without it Frappe streams private files through gunicorn, which is fine for normal traffic,
+# but blocks a gunicorn process due streaming.
+# If the site serves a high volume of large private-files, build Caddy
+# with caddy-x-accel-redirect module (via xcaddy) to offload that I/O.
+{
+	auto_https off
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$CADDY_PORT:8080} {
+	# Written by caddy-entrypoint.sh: contains "tls /path/cert /path/key"
+	# when certificates are present, or a comment when not.
+	import /etc/caddy/tls.caddy
+
+	root * /home/{{ image_user }}/bench/sites
+
+	# --- Security headers ---
+	# The "?" prefix sets the header only when the backend did not already
+	# send one, so an app that sets its own CSP is not overwritten.
+	header {
+		Strict-Transport-Security   "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options      nosniff
+		X-XSS-Protection            "1; mode=block"
+		Referrer-Policy             "same-origin, strict-origin-when-cross-origin"
+		?Content-Security-Policy    "frame-ancestors 'self'"
+		-Server
+	}
+
+	encode gzip
+
+	# Max upload size (human-readable, e.g. 50MB, 1GB)
+	request_body {
+		max_size {$CLIENT_MAX_BODY_SIZE:50MB}
+	}
+
+	# --- 1. Static assets from bench sites/assets/ ---
+	@assets path /assets/*
+	handle @assets {
+		file_server
+	}
+
+	# --- 2. Force download for user-uploaded files that could carry scripts ---
+	@downloadable path_regexp ^/files/.*\.(htm|html|svg|xml)$
+	header @downloadable Content-Disposition attachment
+
+	# --- 3. Socket.IO → Node.js socket server ---
+	@socketio path /socket.io/*
+	handle @socketio {
+		reverse_proxy {$SOCKETIO:websocket:9000} {
+			header_up X-Frappe-Site-Name  {$FRAPPE_SITE_NAME:localhost}
+			header_up Host                {$SOCKETIO_HOST:localhost}
+			header_up Origin              {$SOCKETIO_ORIGIN:http://localhost}
+		}
+	}
+
+	# --- 4. Try site public files, fall back to gunicorn backend ---
+	handle {
+		@sitefiles file /{$FRAPPE_SITE_NAME:localhost}/public{path}
+		handle @sitefiles {
+			rewrite * /{$FRAPPE_SITE_NAME:localhost}/public{path}
+			file_server
+		}
+
+		# Everything else → gunicorn
+		handle {
+			reverse_proxy {$BACKEND:backend:8000} {
+				header_up X-Forwarded-For       {remote_host}
+				header_up X-Forwarded-Proto     {scheme}
+				header_up X-Frappe-Site-Name    {$FRAPPE_SITE_NAME:localhost}
+				header_up Host                  {host}
+				transport http {
+					read_timeout {$PROXY_READ_TIMEOUT:120}s
+				}
+			}
+		}
+	}
+}

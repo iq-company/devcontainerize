@@ -58,7 +58,7 @@ dockerfile_defaults:
   node_version: "24"
 {%- endif %}
   pg_version: "17.8"
-  nginx_version: "1.27.4"
+  # Caddy is pulled as a static binary from caddy:2-alpine (see base Dockerfile)
 
 # Target definitions
 # Available tag functions:
@@ -84,9 +84,6 @@ targets:
     hash_mode: self
     hash_files:
       - ops/build/docker/Dockerfile.base
-      - ops/build/resources/nginx/nginx-template.conf
-      - ops/build/resources/nginx/nginx-entrypoint.sh
-      - ops/build/resources/nginx/nginx.conf
       - ops/build/resources/gunicorn/gunicorn.conf.py
       - ops/build/resources/wait-for-it.sh
     image: {{ image_prefix }}-base
