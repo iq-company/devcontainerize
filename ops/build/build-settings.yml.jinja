@@ -58,7 +58,7 @@ dockerfile_defaults:
   node_version: "24"
 {%- endif %}
   pg_version: "17.8"
-  # Caddy is pulled as a static binary from caddy:2-alpine (see base Dockerfile)
+  # Caddy runs as a sidecar (caddy:2-alpine) — not part of the app image
 
 # Target definitions
 # Available tag functions:

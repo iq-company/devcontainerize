@@ -129,7 +129,6 @@ dockerfile_defaults:
   python_version: "3.12"
   debian_base: "bookworm"
   pg_version: "16.4"
-  nginx_version: "1.27.4"
 ```
 
 Override via CLI: `bench ops dockerfile-gen --set python_version=3.11`

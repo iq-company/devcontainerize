@@ -78,10 +78,7 @@
 		# Everything else → gunicorn
 		handle {
 			reverse_proxy {$BACKEND:backend:8000} {
-				header_up X-Forwarded-For       {remote_host}
-				header_up X-Forwarded-Proto     {scheme}
-				header_up X-Frappe-Site-Name    {$FRAPPE_SITE_NAME:localhost}
-				header_up Host                  {host}
+				header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
 				transport http {
 					read_timeout {$PROXY_READ_TIMEOUT:120}s
 				}
