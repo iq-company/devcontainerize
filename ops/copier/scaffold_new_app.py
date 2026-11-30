@@ -98,7 +98,24 @@ def ensure_dock(app_dir: Path, app_name: str, project_name: str) -> None:
     print(f"[scaffold] Created dock {dock_dir.relative_to(app_dir.parent)}/{app_name}.json")
 
 
+def desk_hooks(app_name: str) -> str:
+    """Hooks for site defaults, navigation trimming and desk JS — always enabled."""
+    return (
+        f'\n'
+        f'# Site defaults: favicon, default app, first day of week, email link login.\n'
+        f'# Applied once on first migrate; see {app_name}.setup.site_defaults.\n'
+        f'after_migrate = ["{app_name}.setup.site_defaults.apply_site_defaults"]\n'
+        f'\n'
+        f'# Remove Flow from the desk (via boot payload) for all users.\n'
+        f'extend_bootinfo = ["{app_name}.setup.navigation.trim_bootinfo"]\n'
+        f'\n'
+        f'# Client JS: hides "All apps", "Help" from sidebar; relabels dock logo.\n'
+        f'app_include_js = ["/assets/{app_name}/js/desk_trim.js"]\n'
+    )
+
+
 def desk_scope_hooks(app_name: str) -> str:
+    """Additional hooks when module whitelist is enabled."""
     return (
         f'\n'
         f'# Desk scope: users without an exempt role see only these modules in the desk.\n'
@@ -107,7 +124,7 @@ def desk_scope_hooks(app_name: str) -> str:
         f'# desk_scope_exempt_roles = []  # System Manager is always exempt\n'
         f'\n'
         f'after_install = ["{app_name}.setup.desk_scope.sync_desk_scope"]\n'
-        f'after_migrate = ["{app_name}.setup.desk_scope.sync_desk_scope"]\n'
+        f'after_migrate = after_migrate + ["{app_name}.setup.desk_scope.sync_desk_scope"]\n'
         f'\n'
         f'doc_events = {{\n'
         f'    "User": {{"before_validate": "{app_name}.setup.desk_scope.on_user_update"}},\n'
@@ -194,6 +211,7 @@ def main():
         f'        "route": "/desk",\n'
         f'    }}\n'
         f']\n'
+        + desk_hooks(app_name)
         + (desk_scope_hooks(app_name) if desk_scope else "")
     )
     ensure_dock(app_dir, app_name, project_name)

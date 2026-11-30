@@ -1,0 +1,88 @@
+"""Settings that belong to Frappe but describe a {{ app_name }} site.
+
+The favicon, where a login lands, which day a week starts on and whether email-link login is
+offered are all framework settings whose defaults are written for a multi-app site.  On a site
+that runs this one app they are overridden once and then left alone.
+
+Each setting is applied exactly once and recorded with a marker in the Defaults table.  A user
+who later changes a setting in System Settings keeps their choice — the marker prevents a
+re-application on every migrate.
+"""
+
+import frappe
+
+FAVICON = "/assets/{{ app_name }}/logo.svg"
+
+# Monday.  The framework ships Sunday; ``Monday`` is the ISO/EU default.
+FIRST_DAY_OF_THE_WEEK = "Monday"
+
+
+def apply_site_defaults() -> None:
+	"""Set what has not been set yet.  Called from ``after_migrate``."""
+	applied = [
+		once("favicon", set_favicon),
+		once("default_app", set_default_app),
+		once("first_day_of_the_week", set_first_day_of_the_week),
+		once("login_with_email_link", disable_email_link_login),
+	]
+
+	if any(applied):
+		# System Settings is read from the cache on every request, and several of the values
+		# above reach the browser through ``sys_defaults``.
+		frappe.clear_cache()
+
+
+def once(key: str, apply) -> bool:
+	"""Run *apply* unless this site has already had it run.  Returns whether it ran now."""
+	marker = f"{{ app_name }}_default:{key}"
+
+	if frappe.db.get_default(marker):
+		return False
+
+	apply()
+	frappe.db.set_default(marker, "1")
+
+	return True
+
+
+def set_favicon() -> None:
+	"""The tab shows this app's mark rather than the framework's.
+
+	A favicon somebody else put there is kept: a site that already carries a customer's own mark
+	has answered this question.
+	"""
+	if frappe.db.get_single_value("Website Settings", "favicon"):
+		return
+
+	frappe.db.set_single_value("Website Settings", "favicon", FAVICON)
+
+
+def set_system_setting(fieldname: str, value) -> None:
+	"""Write one System Settings field, and the Default that mirrors it.
+
+	``SystemSettings.set_defaults`` copies every changed field into the Defaults table on
+	``on_update``, but saving the full document would re-validate fields this app has no opinion
+	about.  The mirror is what the browser reads: ``frappe.sys_defaults`` in the boot payload is
+	the Defaults table, not the fields.
+	"""
+	frappe.db.set_single_value("System Settings", fieldname, value)
+	frappe.db.set_default(fieldname, value)
+
+
+def set_default_app() -> None:
+	"""A login lands in the app rather than on the apps screen.
+
+	With one app installed the framework sends you to ``/desk``, which draws the framework's own
+	shell with its logo in the corner.  ``default_app`` makes the redirect resolve to this app's
+	apps-screen route instead (see ``frappe.apps`` and the route in ``hooks.add_to_apps_screen``).
+	"""
+	set_system_setting("default_app", "{{ app_name }}")
+
+
+def set_first_day_of_the_week() -> None:
+	set_system_setting("first_day_of_the_week", FIRST_DAY_OF_THE_WEEK)
+
+
+def disable_email_link_login() -> None:
+	"""Disable *Login with Email Link* — not useful for a single-app deployment."""
+	set_system_setting("login_with_email_link", 0)

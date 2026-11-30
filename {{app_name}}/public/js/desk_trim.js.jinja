@@ -1,0 +1,100 @@
+/* What the desk's own navigation offers, while you are inside this app.
+ *
+ * Two things are taken off it: the menu rows that lead out of the app, and the link the app mark
+ * carries.  Both only while the sidebar on screen belongs to {{ app_name }} — see OWN_APP below,
+ * which is the whole reason this file is not three lines long.
+ *
+ * To bring a row back, take its name out of HIDDEN; to bring the lot back, remove the
+ * `app_include_js` entry for this file from `hooks.py`.  The names are the framework's own row
+ * names (`all-apps` from `SidebarHeader.all_apps_item`, `help` from `SidebarHeader.system_items`),
+ * so a row that stops being hidden one day will be one that was renamed, not one that was silently
+ * kept.
+ */
+
+const APP = "{{ app_name }}";
+
+const HIDDEN = new Set(["all-apps", "help"]);
+
+/* Whether the shell on screen is ours.
+ *
+ * Nothing here applies outside it.  An administrator who opens a framework page — the user list,
+ * the email settings — is in Frappe's own shell, and there the way to the apps screen is the only
+ * way back into {{ app_name }}: the rail then lists Frappe's modules, not ours.  Hiding it there
+ * locked the desk, which is how this condition came to be written.
+ */
+function ownApp(app) {
+	return app?.app_name === APP;
+}
+
+// Rows come in sections, each of which may nest a submenu of further sections, and "All apps"
+// appears at both depths (flat on a docked app, under "Apps" on a dock-less one).  So the filter
+// walks the whole tree rather than the top level.  An emptied section is left in place: the menu
+// component already drops a section whose rows are all gone, divider included.
+function withoutHiddenRows(sections) {
+	return sections.map((section) => ({
+		...section,
+		options: (section.options || [])
+			.filter((row) => !HIDDEN.has(row.name))
+			.map((row) => (row.submenu ? { ...row, submenu: withoutHiddenRows(row.submenu) } : row)),
+	}));
+}
+
+/* Rows taken off the menu that opens from the app mark.
+ *
+ * That menu is built in `frappe.ui.SidebarHeader` from rows the framework writes in code — there
+ * is no hook and no setting over them.  Inside {{ app_name }}, "All apps" leads to a screen listing
+ * this one app and "Help" to documentation describing none of what is on this site.
+ *
+ * Whatever a site puts in Navbar Settings still shows, which is where a link to your own website
+ * belongs: Navbar Settings > Settings Dropdown, item type Route.
+ *
+ * Wrapped rather than replaced, so the menu keeps whatever the framework decides to put in it and
+ * this file only ever subtracts.  `menu_items` is called on every open — the menu re-reads its rows
+ * so it can follow the module you are in — so both the filter and the condition above are re-asked
+ * each time, and walking from the calendar into the user list brings the rows back.
+ */
+const menu_items = frappe.ui.SidebarHeader.prototype.menu_items;
+
+frappe.ui.SidebarHeader.prototype.menu_items = function () {
+	const rows = menu_items.call(this);
+
+	return ownApp(this.sidebar.get_sidebar_app()) ? withoutHiddenRows(rows) : rows;
+};
+
+/* The app mark at the top of the rail leads into the app, not out of it.
+ *
+ * The framework makes that mark a link to `/desk`, the apps screen, labelled "All apps".  On a site
+ * with one app that is a screen with one tile on it, so inside {{ app_name }} the mark leads where
+ * the app's own entry leads instead: the route from `hooks.add_to_apps_screen`, which is also where
+ * a login lands.
+ *
+ * On a framework page it is left exactly as the framework drew it.  The mark there is Frappe's, and
+ * a mark of one app pointing into another would be a worse lie than the one this fixes.
+ *
+ * Done in `render_logo` because that is where the framework writes the label, and it runs on every
+ * draw of the rail — patching the markup once would be undone by the next one.
+ */
+const render_logo = frappe.ui.Dock.prototype.render_logo;
+
+frappe.ui.Dock.prototype.render_logo = function () {
+	render_logo.call(this);
+
+	// Put the framework's own target back when the rail belongs to someone else.  The label it
+	// rewrites on every draw, so that restores itself, but the link is written once into the
+	// markup — and a mark still pointing into this app from a framework page is a desk with no
+	// way out, which is the state this whole condition exists to prevent.
+	if (!ownApp(this.app)) {
+		this.$header.attr("href", "/desk");
+		return;
+	}
+
+	// The app's registered route, so the mark and the login agree on where the app begins.  The
+	// landing route is the fallback: it reads the rail's first entry, which is what the framework
+	// uses when an app registers no route of its own.
+	const route = this.app.app_route || this.sidebar.app_landing_route(this.app);
+	const label = __(this.app.app_title || this.app.app_name);
+
+	if (route) this.$header.attr("href", route);
+	this.$header.attr("aria-label", label);
+	this.header_tooltip?.set_text(label);
+};
