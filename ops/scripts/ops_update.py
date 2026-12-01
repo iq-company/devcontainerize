@@ -15,7 +15,6 @@ Hook system:
 
 import importlib
 import json
-import os
 import subprocess
 import time
 from abc import ABC, abstractmethod
@@ -72,6 +71,34 @@ class UpdateContext:
     def add_error(self, step: str, message: str):
         """Add an error to the context."""
         self.errors.append({"step": step, "message": message, "time": datetime.now().isoformat()})
+
+    def env_value(self, key: str) -> str:
+        """Look up a setting like Compose does: process env, then stage env file, then shared."""
+        if self.env.get(key):
+            return self.env[key]
+        for path in (self.stage_env_file, self.shared_env_file):
+            value = _read_env_file(path).get(key) if path else None
+            if value:
+                return value
+        return ""
+
+    def run_bench(self, site_name: str, *args: str) -> subprocess.CompletedProcess:
+        """Run a bench command for the site inside the stage's backend container."""
+        cmd = self.base_cmd + ["exec", "-T", "backend", "bench", "--site", site_name, *args]
+        return subprocess.run(cmd, cwd=self.compose_dir, env=self.env, capture_output=True, text=True)
+
+
+def _read_env_file(path: Path) -> dict:
+    values = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
 
 
 @dataclass
@@ -144,16 +171,14 @@ class MaintenanceModeStep(UpdateStep):
 
         try:
             # Use bench command to set maintenance mode
-            site_name = os.environ.get("IQ_SITE_NAME", "")
+            site_name = self.ctx.env_value("IQ_SITE_NAME")
             if not site_name:
                 self.log("No IQ_SITE_NAME set, skipping maintenance mode", "warning")
                 return True
 
-            cmd = [
-                "bench", "--site", site_name,
-                "set-maintenance-mode", "on" if self.enable else "off"
-            ]
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = self.ctx.run_bench(
+                site_name, "set-maintenance-mode", "on" if self.enable else "off"
+            )
 
             if result.returncode != 0:
                 self.log(f"Failed to {action} maintenance mode: {result.stderr}", "warning")
@@ -217,14 +242,15 @@ class BackupStep(UpdateStep):
         self.log("Creating backup...")
 
         try:
-            site_name = os.environ.get("IQ_SITE_NAME", "")
+            site_name = self.ctx.env_value("IQ_SITE_NAME")
             if not site_name:
                 self.log("No IQ_SITE_NAME set, skipping backup", "warning")
                 return True
+            if not self.ctx.was_running:
+                self.log("Stack is not running, skipping backup", "warning")
+                return True
 
-            # Create backup via bench command
-            cmd = ["bench", "--site", site_name, "backup", "--with-files"]
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = self.ctx.run_bench(site_name, "backup", "--with-files")
 
             if result.returncode != 0:
                 self.log(f"Backup failed: {result.stderr}", "error")
@@ -375,13 +401,12 @@ class ClearCacheStep(UpdateStep):
         self.log("Clearing caches...")
 
         try:
-            site_name = os.environ.get("IQ_SITE_NAME", "")
+            site_name = self.ctx.env_value("IQ_SITE_NAME")
             if not site_name:
                 self.log("No IQ_SITE_NAME set, skipping cache clear", "warning")
                 return True
 
-            cmd = ["bench", "--site", site_name, "clear-cache"]
-            result = subprocess.run(cmd, capture_output=True, text=True)
+            result = self.ctx.run_bench(site_name, "clear-cache")
 
             if result.returncode != 0:
                 self.log(f"Cache clear failed: {result.stderr}", "warning")
