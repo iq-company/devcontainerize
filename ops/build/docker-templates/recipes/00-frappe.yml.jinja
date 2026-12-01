@@ -30,15 +30,16 @@ recipes:
           font-noto font-noto-cjk
 
   # --- Frappe builder packages (DBMS-specific dev libraries) ---
+  # The compile toolchain (gcc, build-essential) is only pulled in for
+  # debian+postgres, the one case where compile_dbms still builds from source.
   install_builder_packages:
     debian: |
       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
           git-core make wget \
           libjpeg-dev libgif-dev librsvg2-dev \
           libffi-dev liblcms2-dev libtiff5-dev libwebp-dev \
-          redis-tools gcc \
-          libbz2-dev cmake libtool m4 automake build-essential \
-          {% if default_dbms == 'postgres' %}libpq-dev{% elif default_dbms == 'mariadb' %}libmariadb-dev{% else %}libsqlite3-dev{% endif %}
+          redis-tools \
+          {% if default_dbms == 'postgres' %}gcc build-essential libpq-dev{% elif default_dbms == 'mariadb' %}libmariadb-dev{% else %}libsqlite3-dev{% endif %}
     alpine: |
       # WeasyPrint build deps (pango/cairo) included
       apk add --no-cache \
