@@ -33,6 +33,9 @@ services:
     command: /bin/sh /etc/caddy/entrypoint.sh
     volumes:
       - sites:/home/{{ image_user }}/bench/sites:ro
+      # Published by init (publish_assets.sh): sites/assets is a symlink into
+      # the app image, which this container does not have.
+      - assets:/srv/assets:ro
       - ../../ops/build/resources/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ../../ops/build/resources/caddy/caddy-entrypoint.sh:/etc/caddy/entrypoint.sh:ro
       # TLS: mount certs here to enable HTTPS (auto-detected by entrypoint)

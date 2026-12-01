@@ -47,9 +47,11 @@
 		max_size {$CLIENT_MAX_BODY_SIZE:50MB}
 	}
 
-	# --- 1. Static assets from bench sites/assets/ ---
-	@assets path /assets/*
-	handle @assets {
+	# --- 1. Static assets ---
+	# Served from the `assets` volume, not from sites/assets: the build symlinks
+	# that path into the app image, which this container does not have.
+	handle_path /assets/* {
+		root * /srv/assets
 		file_server
 	}
 

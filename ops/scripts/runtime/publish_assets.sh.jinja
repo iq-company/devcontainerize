@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+
+# Publish the image's pre-built assets into the shared `assets` volume.
+#
+# The build moves sites/assets out of the sites volume mount point to
+# sites_assets/ and symlinks it back (see setup_bench_apps.py), so the assets
+# live in the image layer instead of the sites volume. That symlink only
+# resolves inside the app image -- the reverse-proxy sidecar runs a plain
+# caddy image and cannot follow it.
+#
+# Copying on every start (instead of relying on Docker's one-time volume
+# population) keeps the proxy in sync after an image update, where the volume
+# would otherwise keep serving the previous build's assets.
+
+set -e
+
+TARGET="${ASSETS_PUBLISH_DIR:-/srv/assets}"
+SOURCE="${HOME}/bench/sites_assets"
+
+# No volume mounted (devcontainer, bench start) or no assets in the image:
+# the app serves /assets/* itself, nothing to publish.
+if [ ! -d "$TARGET" ] || [ ! -d "$SOURCE" ]; then
+	exit 0
+fi
+
+echo "Publishing assets: $SOURCE -> $TARGET"
+
+# rsync is not in the slim image, so clear the target first. Deleting the
+# contents rather than the directory itself keeps the volume mount intact.
+find "$TARGET" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+cp -a "$SOURCE/." "$TARGET/"

@@ -74,6 +74,11 @@ RUN set -ex; \
 # Caddy runs as a sidecar (caddy:2-alpine) — not part of the app image.
 # See ops/compose/compose.stack.yml and ops/build/resources/caddy/Caddyfile.
 COPY --chown=${IMAGE_USER}:${IMAGE_GROUP} ops/build/resources/gunicorn/gunicorn.conf.py /srv/gunicorn.conf.py
+
+# Mount point for the `assets` volume that publish_assets.sh fills at startup.
+# Pre-created with the app user as owner: Docker takes ownership from the image
+# when it populates a fresh named volume, and init writes here as that user.
+RUN mkdir -p /srv/assets && chown ${IMAGE_USER}:${IMAGE_GROUP} /srv/assets
 {% if base_variant == "alpine" %}
 # Alpine: wait-for-it not available as package, use local copy
 # Source: https://github.com/vishnubob/wait-for-it (MIT License)
