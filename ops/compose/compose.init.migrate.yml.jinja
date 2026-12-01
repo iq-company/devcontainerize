@@ -19,6 +19,5 @@ services:
       - ../env/${STAGE_ENV_FILE:-.env.dev}
     volumes:
       - sites:/home/{{ image_user }}/bench/sites
-      - assets:/srv/assets
     entrypoint: ["bash", "-c", "init_site.sh"]
     restart: "no"

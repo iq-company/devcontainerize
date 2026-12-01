@@ -1,21 +1,25 @@
 # reverse-proxy — {{ project_name }}
 #
-# Runs as a sidecar container (caddy:2-alpine) with caddy-entrypoint.sh.
-# Env vars are set in compose.stack.yml and read natively by Caddy.
+# Baked into the proxy image (docker-templates/proxy) together with
+# caddy-entrypoint.sh. Env vars are set in compose.stack.yml and read
+# natively by Caddy.
 #
 # TLS is detected at startup by the entrypoint: when certificates are mounted
 # at TLS_PATH (/etc/caddy/tls/ by default), Caddy serves HTTPS; otherwise
 # plain HTTP.  For automatic Let's Encrypt certificates, replace the port
 # listener below with the domain name and remove "auto_https off".
 #
-# X-Accel-Redirect (protected file serving) is not enabled.
-# Without it Frappe streams private files through gunicorn, which is fine for normal traffic,
-# but blocks a gunicorn process due streaming.
-# If the site serves a high volume of large private-files, build Caddy
-# with caddy-x-accel-redirect module (via xcaddy) to offload that I/O.
+# Assets are fetched from the backend once and then served from the in-memory
+# cache. Only /assets is cached: Souin treats responses without Cache-Control
+# as public, so caching other routes could hand one user's page to another.
 {
 	auto_https off
 	admin off
+	order cache before rewrite
+	cache {
+		otter
+		default_cache_control no-store
+	}
 	servers {
 		trusted_proxies static private_ranges
 	}
@@ -47,19 +51,36 @@
 		max_size {$CLIENT_MAX_BODY_SIZE:50MB}
 	}
 
-	# --- 1. Static assets ---
-	# Served from the `assets` volume, not from sites/assets: the build symlinks
-	# that path into the app image, which this container does not have.
-	handle_path /assets/* {
-		root * /srv/assets
-		file_server
+	# --- 1. Bundles with a content hash in the name ---
+	# A new build produces new names, so browser and proxy may keep them forever.
+	@hashed path_regexp hashed ^/assets/.+\.[A-Z0-9]{8}\.(js|css)(\.map)?$
+	handle @hashed {
+		cache
+		reverse_proxy {$BACKEND:backend:8000} {
+			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+			header_down Cache-Control "public, max-age=31536000, immutable"
+		}
 	}
 
-	# --- 2. Force download for user-uploaded files that could carry scripts ---
+	# --- 2. Assets without a hash ---
+	# Browsers revalidate every time (ETag), the proxy answers that for up to
+	# s-maxage, so a changed file is at most that old after a deploy.
+	# Named matcher on purpose: Caddy sorts a plain path matcher ahead of named
+	# ones, which would route the hashed bundles here as well.
+	@assets path /assets/*
+	handle @assets {
+		cache
+		reverse_proxy {$BACKEND:backend:8000} {
+			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+			header_down Cache-Control "public, max-age=0, s-maxage={$ASSETS_PROXY_MAX_AGE:300}"
+		}
+	}
+
+	# --- 3. Force download for user-uploaded files that could carry scripts ---
 	@downloadable path_regexp ^/files/.*\.(htm|html|svg|xml)$
 	header @downloadable Content-Disposition attachment
 
-	# --- 3. Socket.IO → Node.js socket server ---
+	# --- 4. Socket.IO → Node.js socket server ---
 	@socketio path /socket.io/*
 	handle @socketio {
 		reverse_proxy {$SOCKETIO:websocket:9000} {
@@ -69,7 +90,7 @@
 		}
 	}
 
-	# --- 4. Try site public files, fall back to gunicorn backend ---
+	# --- 5. Try site public files, fall back to the backend ---
 	handle {
 		@sitefiles file /{$FRAPPE_SITE_NAME:localhost}/public{path}
 		handle @sitefiles {
@@ -77,12 +98,27 @@
 			file_server
 		}
 
-		# Everything else → gunicorn
 		handle {
 			reverse_proxy {$BACKEND:backend:8000} {
 				header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+				# Frappe only answers private files with X-Accel-Redirect when the request carries this header.
+				header_up X-Use-X-Accel-Redirect True
 				transport http {
 					read_timeout {$PROXY_READ_TIMEOUT:120}s
+				}
+
+				# Private files: Frappe checks permissions, then answers with X-Accel-Redirect:
+				# /protected/private/files/<name>. Serving it here keeps the download from occupying a backend worker.
+				@accel header X-Accel-Redirect *
+				handle_response @accel {
+					root * /home/{{ image_user }}/bench/sites/{$FRAPPE_SITE_NAME:localhost}
+					rewrite * {rp.header.X-Accel-Redirect}
+					uri strip_prefix /protected
+					method * GET
+					copy_response_headers {
+						include Content-Disposition Cache-Control
+					}
+					file_server
 				}
 			}
 		}

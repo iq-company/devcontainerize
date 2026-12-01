@@ -27,17 +27,16 @@ services:
     command: bench serve
 
   frontend:
-    image: caddy:2-alpine
+    # Caddy with cache-handler, Caddyfile and entrypoint baked in. Built when the
+    # image is missing; registry stages pull IQ_PROXY_IMAGE before `up` instead.
+    image: ${IQ_PROXY_IMAGE:-{{ image_prefix }}-proxy}:${IQ_PROXY_IMAGE_TAG:-latest}
+    build:
+      context: ../../ops/build/resources/caddy
     profiles:
       - stack
-    command: /bin/sh /etc/caddy/entrypoint.sh
     volumes:
+      # Public site files, and private files handed over via X-Accel-Redirect
       - sites:/home/{{ image_user }}/bench/sites:ro
-      # Published by init (publish_assets.sh): sites/assets is a symlink into
-      # the app image, which this container does not have.
-      - assets:/srv/assets:ro
-      - ../../ops/build/resources/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ../../ops/build/resources/caddy/caddy-entrypoint.sh:/etc/caddy/entrypoint.sh:ro
       # TLS: mount certs here to enable HTTPS (auto-detected by entrypoint)
       # - ./tls:/etc/caddy/tls:ro
     environment:

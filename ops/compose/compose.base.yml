@@ -27,6 +27,3 @@ services:
 volumes:
   apps:
   sites:
-  # Assets published from the app image by publish_assets.sh so the
-  # reverse-proxy sidecar can serve /assets/* without the app image.
-  assets:

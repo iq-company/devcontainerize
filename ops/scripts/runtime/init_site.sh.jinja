@@ -102,9 +102,6 @@ echo "Using DBMS: $DBMS"
 # Wait for all external services (DB, Redis)
 wait_for_services.sh
 
-# Make the image's assets available to the reverse-proxy sidecar
-publish_assets.sh
-
 export FRAPPE_STREAM_LOGGING=true
 export NEWLY_LINKED_APPS
 

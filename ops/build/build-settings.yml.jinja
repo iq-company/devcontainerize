@@ -58,7 +58,7 @@ dockerfile_defaults:
   node_version: "24"
 {%- endif %}
   pg_version: "17.8"
-  # Caddy runs as a sidecar (caddy:2-alpine) — not part of the app image
+  # Caddy runs as a sidecar, built by Compose from ops/build/resources/caddy — not part of the app image
 
 # Target definitions
 # Available tag functions:
@@ -133,7 +133,6 @@ targets:
       - ops/scripts/runtime/install_iq_keybindings.py
       - ops/scripts/runtime/kill_running_processes.sh
       - ops/scripts/runtime/manage_app.py
-      - ops/scripts/runtime/publish_assets.sh
       - ops/scripts/runtime/wait_for_services.sh
       - ops/build/VERSION
     image: {{ image_prefix }}-dev

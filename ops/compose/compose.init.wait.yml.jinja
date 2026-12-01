@@ -5,8 +5,7 @@
 #
 # Behavior:
 #   1. Wait for DB and Redis to be available (via wait_for_services.sh)
-#   2. Publish the image's assets for the reverse-proxy sidecar
-#   3. Exit successfully - stack services can start
+#   2. Exit successfully - stack services can start
 #
 # Use this for deployments where the site already exists and migrations
 # are handled separately (e.g., via CI/CD pipeline or manual process).
@@ -17,7 +16,5 @@ services:
     env_file:
       - ../env/.env
       - ../env/${STAGE_ENV_FILE:-.env.dev}
-    volumes:
-      - assets:/srv/assets
-    entrypoint: ["bash", "-c", "wait_for_services.sh && publish_assets.sh"]
+    entrypoint: ["bash", "-c", "wait_for_services.sh"]
     restart: "no"
