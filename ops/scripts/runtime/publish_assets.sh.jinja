@@ -29,7 +29,15 @@ echo "Publishing assets: $SOURCE -> $TARGET"
 # contents rather than the directory itself keeps the volume mount intact.
 find "$TARGET" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 
-# -L dereferences: sites_assets/<app> is a symlink to apps/<app>/<app>/public,
-# where the bundled files assets.json points at actually live. Copying the
-# links verbatim would leave the proxy with paths it cannot resolve.
-cp -aL "$SOURCE/." "$TARGET/"
+# sites_assets/<app> is a symlink to the app's public/ directory, where the
+# bundles assets.json references actually live, so the tree has to be resolved
+# rather than copied link by link.
+#
+# Listing only regular files does that implicitly: find -L walks through the
+# symlinked directories, and tar then stores each file under its resolved path.
+# node_modules is pruned -- public/node_modules links into the app's
+# dependencies, which are stripped in the image (leaving dangling .bin links)
+# and are never served.
+( cd "$SOURCE" && find -L . -name node_modules -prune -o -type f -print ) \
+	| tar -C "$SOURCE" -cf - -T - \
+	| tar -C "$TARGET" -xf -

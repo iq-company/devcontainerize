@@ -147,8 +147,8 @@ Docker Build Pipeline
 
 | Stage | Purpose | Base Image | Size |
 |-------|---------|------------|------|
-| **base** | Runtime dependencies (Python, Node, wkhtmltopdf, nginx configs) | `python:3.12-slim-bookworm` | ~500MB |
-| **builder** | Compilation tools (gcc, make, cmake, psql, nginx) for building pg client and nginx with less deps | `base` | ~1.5GB |
+| **base** | Runtime dependencies (Python, Node, wkhtmltopdf, configs) | `python:3.12-slim-bookworm` | ~500MB |
+| **builder** | Compilation tools (gcc, make, cmake, psql) for building pg client with less deps | `base` | ~1.5GB |
 | **dev** | Full development environment with Frappe bench | `base` + `builder` | ~2GB |
 | **release** | Production-ready, cleaned image | `base` | ~800MB |
 | **release-alpine** | TODO: Minimal worker image (experimental) | `python:3.12-alpine` | ~300MB |
@@ -253,7 +253,6 @@ app/
 │   │   │   ├── dev-cleaner.sh             # Dev image cleaner (app/system modes)
 │   │   │   ├── dev-cleaner-custom.sh      # Project-specific dev cleanups
 │   │   │   ├── setup_bench_apps.py
-│   │   │   ├── nginx/
 │   │   │   └── gunicorn/
 │   │   ├── build-settings.yml     # baker-cli config
 │   │   ├── stages.yml             # Stage configuration (dev, staging, prod)
@@ -729,7 +728,7 @@ ops/env/
 |--------------------|----------------------------------|
 | `IQ_SITE_NAME`, `IQ_BRAND_NAME` | `COMPOSE_PROJECT_NAME` (unique per stage) |
 | `REDIS_*`, `SOCKETIO_PORT` | `DBMS`, `DB_HOST`, `DB_PORT` |
-| `NGINX_PORT`, `WEBDB_PORT` (defaults) | `DB_*` credentials |
+| `FRONTEND_PORT`, `WEBDB_PORT` (defaults) | `DB_*` credentials |
 | `COMPOSE_PROFILES` (defaults) | `IQ_ADMIN_PW` |
 | | `OPENID_*` settings |
 | | `HOST_UID`, `HOST_GID` (dev only) |
@@ -809,7 +808,7 @@ echo $DBMS
 | `DB_ROOT_PASSWORD` | stage | Database root password |
 | `DB_SUPER_USER` | stage | Super user for DDL operations |
 | `COMPOSE_PROJECT_NAME` | stage | Unique per stage |
-| `NGINX_PORT` | shared (override in stage) | Port for web access |
+| `FRONTEND_PORT` | shared (override in stage) | Port for web access |
 | `COMPOSE_PROFILES` | shared (override in stage) | Active profiles |
 
 ---
