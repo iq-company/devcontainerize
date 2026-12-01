@@ -1678,9 +1678,8 @@ def stage_add(stage_name: str, extends_stage: Optional[str], target_name: Option
             init_script = app_root / "ops" / "scripts" / "devcontainer" / "init_env_files"
 
             if init_script.exists():
-                # Without the DBMS argument the script falls back to postgres,
-                # which would not match the project's configured database.
-                dbms = _get_copier_config().get("default_dbms", "postgres")
+                copier_cfg = _get_copier_config()
+                dbms = copier_cfg.get("default_dbms", "postgres")
                 result = subprocess.run(
                     ["bash", str(init_script), dbms],
                     cwd=app_root,
