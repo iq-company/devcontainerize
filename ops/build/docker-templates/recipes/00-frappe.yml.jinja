@@ -19,44 +19,27 @@ recipes:
       apt-get update && apt-get install --no-install-recommends -y \
           wget gettext-base file \
           {% if default_dbms == 'postgres' %}postgresql-client libpq5{% elif default_dbms == 'mariadb' %}mariadb-client libmariadb3{% else %}sqlite3{% endif %} \
-          wait-for-it jq nginx
+          wait-for-it jq
     alpine: |
       # WeasyPrint runtime deps (pango/cairo) – replaces wkhtmltopdf (not available on Alpine)
       apk add --no-cache \
           wget gettext file \
           bash jq coreutils curl gzip \
           {% if default_dbms == 'postgres' %}postgresql-client libpq{% elif default_dbms == 'mariadb' %}mariadb-client mariadb-connector-c{% else %}sqlite{% endif %} \
-          nginx nginx-mod-http-lua lua-resty-core \
           pango cairo gdk-pixbuf fontconfig \
-          font-noto font-noto-cjk; \
-      # Remove Alpine's default nginx config (listens on port 80, conflicts with our config)
-      rm -f /etc/nginx/http.d/default.conf; \
-      # Nginx: ensure ALL dirs exist and are writable (used by dev and release)
-      # Pre-create ALL temp subdirs that nginx creates at runtime under /var/lib/nginx/tmp/
-      mkdir -p /run/nginx /var/log/nginx /etc/nginx/http.d /templates/nginx \
-               /var/lib/nginx/logs \
-               /var/lib/nginx/tmp/client_body \
-               /var/lib/nginx/tmp/proxy \
-               /var/lib/nginx/tmp/fastcgi \
-               /var/lib/nginx/tmp/uwsgi \
-               /var/lib/nginx/tmp/scgi; \
-      chown -R ${IMAGE_USER}:${IMAGE_GROUP} /run/nginx /var/log/nginx /var/lib/nginx /etc/nginx /templates; \
-      chmod -R g+rwX /run/nginx /var/log/nginx /var/lib/nginx /etc/nginx /templates; \
-      # Lua symlinks for compatibility with Debian self-compiled nginx
-      mkdir -p /opt/nginx/luajit/share/lua/5.1 /opt/nginx/luajit/lib/lua/5.1; \
-      ln -sf /usr/share/lua/5.1/* /opt/nginx/luajit/share/lua/5.1/ 2>/dev/null || true; \
-      ln -sf /usr/lib/lua/5.1/* /opt/nginx/luajit/lib/lua/5.1/ 2>/dev/null || true
+          font-noto font-noto-cjk
 
   # --- Frappe builder packages (DBMS-specific dev libraries) ---
+  # The compile toolchain (gcc, build-essential) is only pulled in for
+  # debian+postgres, the one case where compile_dbms still builds from source.
   install_builder_packages:
     debian: |
       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
           git-core make wget \
           libjpeg-dev libgif-dev librsvg2-dev \
           libffi-dev liblcms2-dev libtiff5-dev libwebp-dev \
-          redis-tools gcc \
-          libbz2-dev cmake libtool m4 automake build-essential \
-          {% if default_dbms == 'postgres' %}libpq-dev{% elif default_dbms == 'mariadb' %}libmariadb-dev{% else %}libsqlite3-dev{% endif %}
+          redis-tools \
+          {% if default_dbms == 'postgres' %}gcc build-essential libpq-dev{% elif default_dbms == 'mariadb' %}libmariadb-dev{% else %}libsqlite3-dev{% endif %}
     alpine: |
       # WeasyPrint build deps (pango/cairo) included
       apk add --no-cache \
@@ -122,13 +105,7 @@ recipes:
 
   # --- Docker patches (branding, etc.) ---
   run_docker_patches:
-    debian: |
-      bash /home/${IMAGE_USER}/docker-patches.sh; \
-      chown -R ${IMAGE_USER}:${IMAGE_GROUP} /home/${IMAGE_USER}/bench/sites/; \
-      chmod -R g+rw /home/${IMAGE_USER}/bench/sites/; \
-      chmod -R g+rw /home/${IMAGE_USER}/bench/config; \
-      chmod -R g+rw /etc/nginx/
-    alpine: |
+    _default: |
       bash /home/${IMAGE_USER}/docker-patches.sh; \
       chown -R ${IMAGE_USER}:${IMAGE_GROUP} /home/${IMAGE_USER}/bench/sites/; \
       chmod -R g+rw /home/${IMAGE_USER}/bench/sites/; \
@@ -154,24 +131,9 @@ recipes:
       {%- endif %}
     alpine: ""
 
-  # Note: This is a COPY instruction, not a shell command
-  copy_from_builder_nginx:
-    debian: |
-      COPY --from=builder --chown=${IMAGE_USER}:${IMAGE_GROUP} /opt/nginx/ /opt/nginx/
-      COPY --from=builder --chown=${IMAGE_USER}:${IMAGE_GROUP} /opt/pcre2/* /opt/pcre2/
-    alpine: ""
-
-  # --- File permissions (bench-specific, nginx dirs are in base image) ---
+  # --- File permissions (bench-specific) ---
   fix_bench_permissions:
-    debian: |
-      chown -R ${IMAGE_USER}:${IMAGE_GROUP} /run/nginx.pid ; \
-      mkdir -p /opt/nginx/client_body_temp /opt/nginx/proxy_temp; \
-      chmod 775 /opt/nginx/client_body_temp /opt/nginx/proxy_temp; \
-      chmod 775 /home/${IMAGE_USER}/bench/logs; \
-      chmod -R 664 /home/${IMAGE_USER}/bench/logs/*; \
-      find /home/${IMAGE_USER}/bench/sites_assets/ -type d -print0 | xargs -0 -r chmod 775 ; \
-      find /home/${IMAGE_USER}/bench/sites_assets/ -type f -print0 | xargs -0 -r chmod 644
-    alpine: |
+    _default: |
       chmod 775 /home/${IMAGE_USER}/bench/logs; \
       chmod -R 664 /home/${IMAGE_USER}/bench/logs/* 2>/dev/null || true; \
       find /home/${IMAGE_USER}/bench/sites_assets/ -type d -print0 | xargs -0 -r chmod 775 ; \

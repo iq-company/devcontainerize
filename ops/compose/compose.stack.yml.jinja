@@ -27,21 +27,35 @@ services:
     command: bench serve
 
   frontend:
-    <<: *backend_defaults
-    command: nginx-entrypoint.sh
+    image: caddy:2-alpine
+    profiles:
+      - stack
+    command: /bin/sh /etc/caddy/entrypoint.sh
+    volumes:
+      - sites:/home/{{ image_user }}/bench/sites:ro
+      # Published by init (publish_assets.sh): sites/assets is a symlink into
+      # the app image, which this container does not have.
+      - assets:/srv/assets:ro
+      - ../../ops/build/resources/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../ops/build/resources/caddy/caddy-entrypoint.sh:/etc/caddy/entrypoint.sh:ro
+      # TLS: mount certs here to enable HTTPS (auto-detected by entrypoint)
+      # - ./tls:/etc/caddy/tls:ro
     environment:
+      FRAPPE_SITE_NAME: ${IQ_SITE_NAME:-localhost}
       BACKEND: backend:8000
       SOCKETIO: websocket:9000
-      IQ_SITE_NAME_HEADER: ${IQ_SITE_NAME:-$$host}
-      # SOCKETIO_INTERNAL_ROUTING: route socketio API calls via internal Docker network
-      # Set to 1 if socketio directly connects to backend for auth verification, 0 if
-      # socketio can resolve nginx host (not for localhost, *.local or other unreachable dns names)
+      # =1 (default): socket.io authenticates directly against the backend
+      # =0: socket.io routes via caddy (needs resolvable DNS, not for *.local)
       SOCKETIO_INTERNAL_ROUTING: ${SOCKETIO_INTERNAL_ROUTING:-1}
     ports:
-      - "${NGINX_PORT}:8080"
+      - "${FRONTEND_PORT:-8080}:8080"
     depends_on:
-      - backend
-      - websocket
+      init:
+        condition: service_completed_successfully
+      backend:
+        condition: service_started
+      websocket:
+        condition: service_started
 
   websocket:
     <<: *backend_defaults

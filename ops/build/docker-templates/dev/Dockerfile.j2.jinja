@@ -45,7 +45,6 @@ ARG FRAPPE_PATH=https://github.com/frappe/frappe
 # --- Copy compiled binaries from builder (variant-specific) ---
 {% if base_variant == "debian" %}
 {{ recipe_raw("copy_from_builder_dbms") }}
-{{ recipe_raw("copy_from_builder_nginx") }}
 {% endif %}
 
 USER root
