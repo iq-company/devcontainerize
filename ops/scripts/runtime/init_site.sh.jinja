@@ -50,6 +50,15 @@ source "${BENCH_DIR}/env/bin/activate"
 DB_SCHEMA=${DB_SCHEMA:-iq_schema}
 APPS_DIR="${BENCH_DIR}/apps"
 
+# sites/assets lives in the sites volume but points at sites_assets/ in the
+# image. Volumes created by an image with a different home (e.g. after an
+# image_user change) keep a dangling absolute link, and bench build then fails
+# on ./assets/js.
+if [ -L "${BENCH_DIR}/sites/assets" ] && [ ! -e "${BENCH_DIR}/sites/assets" ]; then
+	echo "Repairing dangling sites/assets link -> ../sites_assets"
+	ln -sfn ../sites_assets "${BENCH_DIR}/sites/assets"
+fi
+
 # =============================================================================
 # Helper: clear stale document lock files before migration
 # =============================================================================

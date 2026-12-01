@@ -498,7 +498,9 @@ def main():
 
         if assets_dir.exists() and not assets_dir.is_symlink():
             shutil.move(str(assets_dir), str(sites_assets_dir))
-            os.symlink(str(sites_assets_dir), str(assets_dir))
+            # Relative: the link is copied into the sites volume and outlives
+            # the image, so an absolute target breaks when the home changes.
+            os.symlink("../sites_assets", str(assets_dir))
 
         # Create extension_paths.pth for runtime pip installs
         python_version = f"python{sys.version_info.major}.{sys.version_info.minor}"
