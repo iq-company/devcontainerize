@@ -27,15 +27,13 @@
 
 # A missing asset must not be cached: with the immutable header a 404 for a
 # bundle requested mid-deploy would stick for a year, in browsers as well.
-# handle_response starts from empty headers, so only Content-Type is taken over.
+# Not copy_response: it copies the upstream headers after header_down was
+# applied, which would add the immutable Cache-Control next to no-store.
 (asset_errors_no_store) {
 	@error status 4xx 5xx
 	handle_response @error {
 		header Cache-Control no-store
-		copy_response_headers {
-			include Content-Type
-		}
-		copy_response
+		respond "" {rp.status_code}
 	}
 }
 
