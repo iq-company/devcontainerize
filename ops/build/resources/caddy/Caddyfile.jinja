@@ -1,6 +1,6 @@
 # reverse-proxy — {{ project_name }}
 #
-# Baked into the proxy image (docker-templates/proxy) together with
+# Baked into the proxy image (Dockerfile next to this file) together with
 # caddy-entrypoint.sh. Env vars are set in compose.stack.yml and read
 # natively by Caddy.
 #
@@ -22,6 +22,20 @@
 	}
 	servers {
 		trusted_proxies static private_ranges
+	}
+}
+
+# A missing asset must not be cached: with the immutable header a 404 for a
+# bundle requested mid-deploy would stick for a year, in browsers as well.
+# handle_response starts from empty headers, so only Content-Type is taken over.
+(asset_errors_no_store) {
+	@error status 4xx 5xx
+	handle_response @error {
+		header Cache-Control no-store
+		copy_response_headers {
+			include Content-Type
+		}
+		copy_response
 	}
 }
 
@@ -59,6 +73,7 @@
 		reverse_proxy {$BACKEND:backend:8000} {
 			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
 			header_down Cache-Control "public, max-age=31536000, immutable"
+			import asset_errors_no_store
 		}
 	}
 
@@ -73,6 +88,7 @@
 		reverse_proxy {$BACKEND:backend:8000} {
 			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
 			header_down Cache-Control "public, max-age=0, s-maxage={$ASSETS_PROXY_MAX_AGE:300}"
+			import asset_errors_no_store
 		}
 	}
 
