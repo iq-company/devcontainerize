@@ -295,42 +295,47 @@ class TagImagesStep(UpdateStep):
             self.log("No running containers found", "warning")
             return True
 
-        current_images = {}
+        containers = {}
         for line in result.stdout.strip().split("\n"):
             if not line:
                 continue
             try:
                 container = json.loads(line)
                 service = container.get("Service", "")
-                image = container.get("Image", "")
-                if service and image:
-                    current_images[service] = image
+                container_id = container.get("ID", "")
+                if service and container_id:
+                    containers[service] = container_id
             except json.JSONDecodeError:
                 continue
 
-        # Tag each image
-        for service, image in current_images.items():
-            if ":" in image:
-                base_image, _ = image.rsplit(":", 1)
-            else:
-                base_image = image
+        # Tag by the image ID the container actually runs: after a local rebuild
+        # the name (e.g. :latest) already points to the new image, and the old one
+        # is only reachable by ID.
+        for service, container_id in containers.items():
+            inspect = subprocess.run(
+                ["docker", "inspect", container_id, "--format", "{{.Image}} {{.Config.Image}}"],
+                capture_output=True, text=True
+            )
+            if inspect.returncode != 0:
+                self.log(f"  Could not inspect {service}: {inspect.stderr.strip()}", "warning")
+                continue
+            image_id, image_ref = inspect.stdout.split()
 
+            name, _, tag = image_ref.rpartition(":")
+            base_image = name if name and "/" not in tag else image_ref
             rollback_image = f"{base_image}:{self.ctx.rollback_tag}"
 
-            cmd = ["docker", "tag", image, rollback_image]
-            result = subprocess.run(cmd, capture_output=True)
-            if result.returncode == 0:
-                # Get image ID for later comparison
-                id_cmd = ["docker", "image", "inspect", image, "--format", "{{.Id}}"]
-                id_result = subprocess.run(id_cmd, capture_output=True, text=True)
-                image_id = id_result.stdout.strip() if id_result.returncode == 0 else ""
+            result = subprocess.run(["docker", "tag", image_id, rollback_image], capture_output=True, text=True)
+            if result.returncode != 0:
+                self.log(f"  Could not tag {service}: {result.stderr.strip()}", "warning")
+                continue
 
-                self.ctx.tagged_images[service] = {
-                    "rollback_ref": rollback_image,
-                    "image_id": image_id,
-                    "original_ref": image
-                }
-                self.log(f"  Tagged {service}: {self.ctx.rollback_tag}")
+            self.ctx.tagged_images[service] = {
+                "rollback_ref": rollback_image,
+                "image_id": image_id,
+                "original_ref": image_ref
+            }
+            self.log(f"  Tagged {service}: {self.ctx.rollback_tag}")
 
         return True
 
@@ -579,6 +584,8 @@ class RollbackStep(UpdateStep):
         # Build rollback env from the PREVIOUS state, not the (possibly changed) current env
         rollback_env = self.ctx.env.copy()
         rollback_env["IQ_IMAGE_TAG"] = self.ctx.rollback_tag
+        if "frontend" in self.ctx.tagged_images:
+            rollback_env["IQ_PROXY_IMAGE_TAG"] = self.ctx.rollback_tag
 
         # Restore previous profiles so services that didn't exist before (e.g. ocr-rt)
         # are not included in the rollback. Without this, a failed new service build
