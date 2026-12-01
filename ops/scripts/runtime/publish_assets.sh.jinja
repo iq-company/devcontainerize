@@ -28,4 +28,8 @@ echo "Publishing assets: $SOURCE -> $TARGET"
 # rsync is not in the slim image, so clear the target first. Deleting the
 # contents rather than the directory itself keeps the volume mount intact.
 find "$TARGET" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-cp -a "$SOURCE/." "$TARGET/"
+
+# -L dereferences: sites_assets/<app> is a symlink to apps/<app>/<app>/public,
+# where the bundled files assets.json points at actually live. Copying the
+# links verbatim would leave the proxy with paths it cannot resolve.
+cp -aL "$SOURCE/." "$TARGET/"
