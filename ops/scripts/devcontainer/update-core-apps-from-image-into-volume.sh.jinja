@@ -1,4 +1,20 @@
 #!/bin/bash
+# =============================================================================
+# Copy the apps the image ships into the devcontainer's apps volume
+# =============================================================================
+# apps/ is a named volume. Docker fills it from the image exactly once, when it
+# is created — every later image keeps its own apps to itself. That is what
+# makes live editing work, and it is why a rebuilt frappe or an app that was
+# added to the `apps:` block of stages.yml never arrives on its own.
+#
+# The copy cannot run inside the dev container: there the volume shadows the
+# image's apps directory. Hence a throwaway container with the volume mounted
+# somewhere else.
+#
+# Skipped are the apps that are bind-mounted into the dev services anyway —
+# the checkout itself and every app with a local path. Copying those would
+# only leave a stale shadow under the mount.
+# =============================================================================
 set -e
 
 # Load env vars (shared + dev stage) for COMPOSE_PROJECT_NAME, IQ_IMAGE,
@@ -6,11 +22,21 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../common/load_env.sh"
 
+APP_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 VOLUME_NAME="${COMPOSE_PROJECT_NAME}_apps"
 IMAGE_TAG="${IQ_IMAGE}:${IQ_IMAGE_TAG}"
 TMP_CONTAINER="core-update-temp"
 TARGET_UID="${HOST_UID:-1000}"
 TARGET_GID="${HOST_GID:-1000}"
+
+# The checkout is always mounted; the local apps are listed by the ops CLI,
+# which derives them from the same stage that generated the compose override.
+SKIP_APPS="{{ app_name }}"
+OPS_BIN="$APP_ROOT/.venv/bin/ops"
+if [ -x "$OPS_BIN" ]; then
+	# One name per line — the list is matched as a space-padded string below.
+	SKIP_APPS="$SKIP_APPS $(cd "$APP_ROOT" && "$OPS_BIN" devcontainer-apps --list 2>/dev/null | tr '\n' ' ')"
+fi
 
 echo "Checking if volume exists..."
 if ! docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
@@ -18,31 +44,35 @@ if ! docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
 	exit 1
 fi
 
-echo "Updating frappe from image $IMAGE_TAG..."
+echo "Updating apps from image $IMAGE_TAG..."
 echo "  Volume owner: UID:GID = $TARGET_UID:$TARGET_GID"
+echo "  Left to the bind mounts: $SKIP_APPS"
 docker run --rm --name "$TMP_CONTAINER" \
 	--user root \
 	-e "TARGET_UID=${TARGET_UID}" \
 	-e "TARGET_GID=${TARGET_GID}" \
+	-e "SKIP_APPS=${SKIP_APPS}" \
 	-v "$VOLUME_NAME":/mnt/apps \
 	"$IMAGE_TAG" \
 	bash -c '
 	  set -e
-	  TARGET="/mnt/apps/frappe"
-	  SOURCE="/home/{{ image_user }}/bench/apps/frappe"
+	  SOURCE_DIR="/home/{{ image_user }}/bench/apps"
 
-	  echo "Removing old frappe in volume..."
-	  rm -rf "$TARGET"
+	  for source in "$SOURCE_DIR"/*; do
+	    [ -d "$source" ] || continue
+	    app="$(basename "$source")"
 
-	  echo "Copying new frappe from image..."
-	  cp -a "$SOURCE" "$TARGET"
+	    case " $SKIP_APPS " in *" $app "*) continue ;; esac
 
-	  echo "Fixing ownership to ${TARGET_UID}:${TARGET_GID}..."
-	  chown -R "${TARGET_UID}:${TARGET_GID}" "$TARGET"
+	    echo "  $app"
+	    rm -rf "/mnt/apps/$app"
+	    cp -a "$source" "/mnt/apps/$app"
+	    chown -R "${TARGET_UID}:${TARGET_GID}" "/mnt/apps/$app"
+	  done
 
 	  echo "Removing devcontainer-initialized marker..."
 	  rm -f /mnt/apps/.devcontainer-initialized
 	'
 
-echo "Updated Core App from Image in volume $VOLUME_NAME."
+echo "Updated the apps from the image in volume $VOLUME_NAME."
 echo "  node_modules will be rebuilt on next container start."

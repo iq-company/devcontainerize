@@ -675,6 +675,50 @@ def get_stage_apps(config: dict, stage_name: str) -> list:
     return resolved_apps
 
 
+def _stage_env_files(stage: dict) -> tuple:
+    """The two env files a stage reads, shared one first."""
+    env_dir = get_app_root() / "ops" / "env"
+    return env_dir / ".env", env_dir / stage.get("env_file", ".env.dev")
+
+
+def _stage_env(stage: dict) -> dict:
+    """Env values of a stage, the stage file winning over the shared one."""
+    merged = {}
+    for env_file in _stage_env_files(stage):
+        if not env_file.exists():
+            continue
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            merged[key.strip()] = value
+    return merged
+
+
+def get_resolved_apps(config: dict, stage_name: str) -> list:
+    """Apps of a stage with defaults, env overrides and sources classified.
+
+    This is what every caller should use; get_stage_apps() returns the raw
+    entries and knows nothing about local paths or the in_image/auto_install
+    flags.
+    """
+    apps_mod = _import_sibling_module("ops_apps")
+    stage = get_stage_config(config, stage_name)
+    try:
+        return apps_mod.resolve(
+            get_stage_apps(config, stage_name),
+            _stage_env(stage),
+            get_app_root(),
+            get_app_name(),
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc))
+
+
 def stage_has_custom_apps(config: dict, stage_name: str) -> bool:
     """Check if a stage has customized apps (different from base)."""
     base_apps = config.get("apps", [])
@@ -690,9 +734,11 @@ def stage_has_custom_apps(config: dict, stage_name: str) -> bool:
         base_app = base_by_name.get(stage_app["name"])
         if not base_app:
             return True
-        # Compare refs
-        if stage_app.get("ref") != base_app.get("ref"):
-            return True
+        # Everything that ends up baked into the image. auto_install counts:
+        # it is written into common_site_config.json at build time.
+        for key in ("source", "ref", "in_image", "auto_install"):
+            if stage_app.get(key) != base_app.get(key):
+                return True
 
     return False
 
@@ -888,11 +934,21 @@ def stage_show(stage_name: str):
     if suffix:
         click.echo(f"   image_suffix: {suffix}")
 
+    apps_mod = _import_sibling_module("ops_apps")
     click.echo(f"\n📱 Apps{' (customized)' if has_custom else ''}:")
-    for app in apps:
-        source = app.get("source", "unknown")
-        ref = app.get("ref", "HEAD")
-        click.echo(f"   • {app['name']}: {source} @ {ref}")
+    for app in get_resolved_apps(config, stage_name):
+        flags = []
+        if not app["in_image"]:
+            flags.append("not in image")
+        if not app["auto_install"]:
+            flags.append("no auto-install")
+        if app["kind"] == "path":
+            flags.append("exists" if app["path"].is_dir() else "MISSING")
+        suffix = f"   [{', '.join(flags)}]" if flags else ""
+        click.echo(f"   • {app['name']}: {app['source']} @ {app['ref']}{suffix}")
+
+    for issue in apps_mod.check_paths(get_resolved_apps(config, stage_name)):
+        click.echo(f"\n⚠️  {issue}")
 
     # Show validation warnings
     issues = validate_stage_config(config, stage_name)
@@ -1514,11 +1570,17 @@ def stage_env(stage_name: str, force: bool):
     else:
         suffix = ""
 
+    # The images only carry the client of the DBMS the app was generated for
+    # (default_dbms decides the packages in the base image). Without this the
+    # generator's own default would win and the site creation of a fresh stage
+    # would fail inside the container with 'psql: command not found'.
+    dbms = os.environ.get("DBMS") or _get_copier_config().get("default_dbms", "")
+
     click.echo(f"🔧 Creating {env_filename}...")
     result = subprocess.run(
         ["bash", str(init_script)],
         cwd=app_root,
-        env={**os.environ, "ENV_FILE_SUFFIX": suffix}
+        env={**os.environ, "ENV_FILE_SUFFIX": suffix, "DBMS": dbms}
     )
 
     if result.returncode == 0 and env_file.exists():
@@ -1561,35 +1623,39 @@ def stage_build(stage_name: str, push: bool, force: bool):
     if has_custom:
         click.echo("   apps: (customized)")
 
-    # Extract Frappe ref and custom apps from stage definition
-    # The main app is copied via COPY in Dockerfile, so it's not in CUSTOM_APPS
-    # All other apps are passed via CUSTOM_APPS in format: url#ref or /local/path
+    # The main app is copied via COPY in the Dockerfile and frappe is cloned
+    # from FRAPPE_REF; everything else is handed to setup_bench_apps.py.
+    apps_mod = _import_sibling_module("ops_apps")
+    resolved = get_resolved_apps(config, stage_name)
+
+    issues = apps_mod.check_paths(resolved)
+    if issues:
+        click.echo("\n❌ Cannot build:")
+        for issue in issues:
+            click.echo(f"   {issue}")
+        sys.exit(1)
+
     frappe_ref = None
-    custom_apps = []
-
     click.echo("\n📱 Apps:")
-    for app in apps:
-        source = app.get("source", "local")
-        ref = app.get("ref", "HEAD")
-        click.echo(f"     • {app['name']}: {source} @ {ref}")
-
+    for app in resolved:
+        flags = []
+        if not app["in_image"]:
+            flags.append("not in image")
+        if not app["auto_install"]:
+            flags.append("no auto-install")
+        suffix = f"   [{', '.join(flags)}]" if flags else ""
+        click.echo(f"     • {app['name']}: {app['source']} @ {app['ref']}{suffix}")
         if app["name"] == "frappe":
-            # Frappe is handled separately via FRAPPE_REF
-            frappe_ref = ref
-        elif app["name"] == get_app_name():
-            # Main app is copied via COPY in Dockerfile, not via CUSTOM_APPS
-            pass
-        else:
-            # All other apps go into CUSTOM_APPS
-            if source == "local":
-                # Local path (must exist in container at build time)
-                app_spec = f"/opt/apps/{app['name']}"
-            else:
-                # Remote URL with optional ref
-                app_spec = source
-                if ref and ref != "HEAD":
-                    app_spec += f"#{ref}"
-            custom_apps.append(app_spec)
+            frappe_ref = app["ref"]
+
+    # Local apps live outside the Docker build context, so they have to be
+    # copied in before baker runs.
+    staged, local_digest = apps_mod.stage_local_apps(resolved, app_root, get_app_name())
+    if staged:
+        click.echo(f"\n   staged into the build context: {', '.join(staged)}")
+
+    custom_apps = apps_mod.custom_apps_arg(resolved, get_app_name())
+    auto_install = apps_mod.auto_install_arg(resolved)
 
     # Build command using baker
     settings = app_root / "ops" / "build" / "build-settings.yml"
@@ -1621,9 +1687,15 @@ def stage_build(stage_name: str, push: bool, force: bool):
         env["FRAPPE_REF"] = frappe_ref
         click.echo(f"\n   FRAPPE_REF: {frappe_ref}")
 
+    # Always set, also when empty: build-settings.yml reads both through
+    # env(), and a leftover value from the shell would otherwise leak into
+    # a build that no longer declares those apps.
+    env["CUSTOM_APPS"] = custom_apps
+    env["AUTO_INSTALL_APPS"] = auto_install
+    env["LOCAL_APPS_DIGEST"] = local_digest
     if custom_apps:
-        env["CUSTOM_APPS"] = ",".join(custom_apps)
-        click.echo(f"   CUSTOM_APPS: {env['CUSTOM_APPS']}")
+        click.echo(f"   CUSTOM_APPS: {custom_apps}")
+    click.echo(f"   AUTO_INSTALL_APPS: {auto_install or '(none)'}")
 
     click.echo(f"   PRODUCTION_BUILD: {env['PRODUCTION_BUILD']}")
 
@@ -2325,6 +2397,49 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
                           runner=runner, rollback_tag=ctx.rollback_tag)
 
     sys.exit(0 if orchestrator.run_full_update(save_state_callback=_on_success) else 1)
+
+
+@ops.command("devcontainer-apps")
+@click.option("-s", "--stage", "stage_name", default="dev", show_default=True,
+              help="Stage whose apps block is used")
+@click.option("--list", "list_only", is_flag=True,
+              help="Only print the mounted app names, one per line")
+def devcontainer_apps_cmd(stage_name: str, list_only: bool):
+    """Write the compose override that mounts local apps into the devcontainer.
+
+    Apps with a path source are bound into the dev services the same way
+    compose.dev.override.yml binds the checkout itself, so they can be edited
+    in the running container.
+
+    The devcontainer preflight calls this; the file is not checked in because
+    the paths differ per workstation.
+    """
+    apps_mod = _import_sibling_module("ops_apps")
+    app_root = get_app_root()
+    config = load_stages_config()
+    apps = get_resolved_apps(config, stage_name)
+
+    if list_only:
+        # Consumed by update-core-apps-from-image-into-volume.sh, which must not
+        # overwrite a mounted app in the volume. Names only, nothing else.
+        for app in apps_mod.devcontainer_apps(apps, get_app_name()):
+            click.echo(app["name"])
+        return
+
+    for issue in apps_mod.check_paths(apps):
+        click.echo(f"⚠️  {issue}")
+
+    target = app_root / ".devcontainer" / "compose.dev.local-apps.yml"
+    content = apps_mod.devcontainer_override(
+        apps, app_root, get_app_name(), "{{ image_user }}")
+
+    if not target.exists() or target.read_text() != content:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+    mounted = apps_mod.devcontainer_apps(apps, get_app_name())
+    click.echo(f"📦 {target.name}: "
+               f"{', '.join(a['name'] for a in mounted) or 'no local apps'}")
 
 
 # =============================================================================

@@ -18,8 +18,14 @@ ARG IMAGE_USER={{ defaults.image_user }}
 ARG IQ_BRAND_NAME
 USER ${IMAGE_USER}
 WORKDIR /home/${IMAGE_USER}/bench
+# Not 'bench mkdocs-build': every app generated from this template registers a
+# command of that name, so in a bench with more than one of them it is not
+# this app's command that runs. Current ones resolve the main app themselves,
+# an app generated from an older template does not — this call is unambiguous
+# either way.
 RUN /home/${IMAGE_USER}/bench/env/bin/pip install --no-cache-dir mkdocs-material && \
-    IQ_BRAND_NAME="${IQ_BRAND_NAME}" bench mkdocs-build
+    IQ_BRAND_NAME="${IQ_BRAND_NAME}" python -c \
+    "from {{ defaults.app_name }}.commands.dist_commands import mkdocs_build; mkdocs_build.callback()"
 {% endraw %}{% endif %}{% raw %}
 
 # Stage 1: Cleaning stage

@@ -6,6 +6,42 @@
 # =============================================================================
 # These are the DEFAULT apps built into the base dev/release images.
 # Stages can override refs or ignore apps - but that requires a separate image build.
+#
+# Per entry:
+#   name          REQUIRED. The app name, i.e. the python package inside it.
+#   source        local        the checkout itself (only for {{ app_name }})
+#                 <git url>    cloned during the build with 'bench get-app'
+#                 <path>       a directory on this machine, relative to the
+#                              app root (e.g. ../mkt) or absolute
+#   ref           branch, tag or commit — git sources only (default: HEAD)
+#   in_image      bake the app into the image (default: true)
+#   auto_install  let 'bench new-site' install it into a new site
+#                 (default: true) — see below
+#
+# in_image and auto_install are independent. An image can carry an app that is
+# only installed into the sites that want it; conversely a local app can be
+# mounted into the devcontainer without being baked in.
+#
+# auto_install drives 'install_apps' in common_site_config.json and therefore
+# takes effect ONLY at 'bench new-site'. It installs nothing into sites that
+# already exist — use 'bench --site <site> install-app <app>' for those.
+#
+# Apps with a path source:
+#   - Docker cannot read above the build context, so 'bench ops stage build'
+#     copies them into ops/build/.local-apps/ first.
+#   - In the devcontainer they are mounted live, like the checkout itself.
+#   - stages.yml is checked in, so a path that only exists on your machine
+#     belongs in the env file, not here:
+#         IQ_APP_SOURCE_MKT=../../elsewhere/mkt      in ops/env/.env.dev
+#         IQ_APP_REF_SOME_APP=my-feature-branch
+#     Both override the entry below and apply to whichever stage's env file
+#     they are in.
+#
+# Adding an app to an existing devcontainer: apps/ is a volume and keeps what
+# the image that created it contained, so a rebuild alone does not put the new
+# app there. Run the task 'Update Apps from Image into Volume' once (the start
+# warns when something is missing) — apps with a path source are mounted and
+# need nothing.
 
 apps:
   - name: frappe
@@ -15,6 +51,17 @@ apps:
   - name: {{ app_name }}
     source: local
     ref: HEAD
+
+  # An app from a git repository that ships in the image but is not installed
+  # into every new site:
+  # - name: erpnext_email_marketing
+  #   source: https://github.com/pgruener/erpnext_email_marketing
+  #   ref: version-15
+  #   auto_install: false
+
+  # An app you develop next to this checkout:
+  # - name: mkt
+  #   source: ../mkt
 
 # =============================================================================
 # Stage Definitions
@@ -48,8 +95,18 @@ apps:
 #            Also used for build/push operations (bench ops build --push).
 #
 # App customization (requires separate image):
-#   - apps: override app refs or ignore apps
+#   - apps: per app name, override source/ref/in_image/auto_install, or drop
+#           it from this stage with 'ignore: true'
 #   - image_suffix: REQUIRED when apps differ from base (e.g., -staging)
+#
+#     stages:
+#       staging:
+#         image_suffix: -staging
+#         apps:
+#           - name: erpnext_email_marketing
+#             auto_install: true      # here it does belong in every new site
+#           - name: mkt
+#             ignore: true            # not in the staging image at all
 #
 # The relationship between stages and build targets:
 #

@@ -146,6 +146,16 @@ targets:
     build_args:
       BUILDER_IMAGE_SOURCE: {{ image_prefix }}-builder:${depChecksum8("builder")}
       BASE_IMAGE_SOURCE: {{ image_prefix }}-base:${depChecksum8("base")}
+      # The apps from the `apps:` block of stages.yml. `bench ops stage build`
+      # derives both from the stage and exports them; only build args reach a
+      # Dockerfile ARG, buildx does not inherit the environment.
+      # They are part of the target hash, so changing an app rebuilds.
+      CUSTOM_APPS: ${env("CUSTOM_APPS","")}
+      AUTO_INSTALL_APPS: ${env("AUTO_INSTALL_APPS","")}
+      # Digest over the local apps copied into ops/build/.local-apps/. Their
+      # files are in no hash_files entry, so this is what makes a change in
+      # ../some-app rebuild the image.
+      LOCAL_APPS_DIGEST: ${env("LOCAL_APPS_DIGEST","")}
 
   release:
     context: .

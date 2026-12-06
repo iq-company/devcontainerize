@@ -15,3 +15,8 @@ env/.stage-state.*.json
 # Copy of shared .env for Docker Compose variable interpolation
 # (copied from env/.env by init_env_files)
 compose/.env
+
+# Apps from a local path, copied into the Docker build context by
+# 'bench ops stage build'. The sources live elsewhere on this machine.
+build/.local-apps/*
+!build/.local-apps/.gitkeep

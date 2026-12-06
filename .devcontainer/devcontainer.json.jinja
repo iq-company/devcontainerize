@@ -28,7 +28,10 @@
 	},
 	"dockerComposeFile": [
 		"../ops/compose/compose.base.yml",
-		"./compose.dev.override.yml"
+		"./compose.dev.override.yml",
+		// mounts for apps with a local path, written by the preflight
+		// ('ops devcontainer-apps'); not checked in, the paths are per machine
+		"./compose.dev.local-apps.yml"
 	],
 	"service": "app",
 	"forwardPorts": [8000, 9000{% if feature_mkdocs %}, 8020{% endif %}],

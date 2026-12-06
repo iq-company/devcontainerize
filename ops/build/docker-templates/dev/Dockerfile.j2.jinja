@@ -31,6 +31,10 @@ ENV IMAGE_USER=${IMAGE_USER}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG CUSTOM_APPS
+ARG AUTO_INSTALL_APPS
+# Only declared so buildx does not warn about an unconsumed build arg: the
+# value is a rebuild trigger for the staged local apps, nothing reads it.
+ARG LOCAL_APPS_DIGEST
 ARG GITHUB_USER=x-oauth-basic
 ARG GITHUB_TOKEN
 ARG PRODUCTION_BUILD=false
@@ -54,6 +58,12 @@ RUN set -ex; \
     {{ recipe_raw("install_frappe_deps") }}
 
 COPY --chown={{ defaults.image_user }}:{{ defaults.image_group }} . /opt/apps/{{ defaults.app_name }}
+
+# Apps that live next to the checkout on the developer's machine. Docker cannot
+# read above the context root, so `bench ops stage build` copies them here
+# first; for the build they then look like any other local app.
+# Usually the directory holds nothing but .gitkeep.
+COPY --chown={{ defaults.image_user }}:{{ defaults.image_group }} ops/build/.local-apps/ /opt/apps/
 COPY --chmod=0755 ops/build/resources/docker-patches.sh /home/${IMAGE_USER}/docker-patches.sh
 COPY --chmod=0755 ops/build/resources/dev-cleaner*.sh /home/${IMAGE_USER}/
 

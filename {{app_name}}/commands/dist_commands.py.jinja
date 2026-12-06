@@ -15,12 +15,36 @@ def clear_assets_cache():
 	frappe.cache.delete_value("assets_json", shared=True)
 
 
+def main_app() -> str:
+	"""The app this bench exists for.
+
+	Every app generated from this template registers the same command names,
+	so in a bench holding more than one of them only one registration
+	survives. Whichever one it is has to act on the app the image was built
+	for, not on itself — the extra apps just ride along. The build writes the
+	name next to the bench; without it the owning app is the best guess.
+	"""
+	try:
+		from frappe.utils import get_bench_path
+
+		bench_path = get_bench_path()
+		marker = os.path.join(bench_path, ".main-app")
+		if os.path.isfile(marker):
+			with open(marker, encoding="utf-8") as f:
+				name = f.read().strip()
+			if name and os.path.isdir(os.path.join(bench_path, "apps", name)):
+				return name
+	except Exception:
+		pass
+	return "{{app_name}}"
+
+
 {%- if feature_mkdocs %}
 MKDOCS_PORT = 8020  # forwarded by .devcontainer/devcontainer.json
 
 
 def mkdocs_dir():
-	target_path = os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs")
+	target_path = os.path.join(frappe.get_app_path(main_app()), "mkdocs")
 	if not os.path.isfile(os.path.join(target_path, "mkdocs.yml")):
 		raise click.ClickException(f"No mkdocs project found: {target_path}/mkdocs.yml")
 	return target_path
@@ -73,7 +97,7 @@ def mkdocs_build():
 	print("Building mkdocs documentation in {0} ...".format(target_path))
 
 	copied_files = copy_files(
-		os.path.join(frappe.get_app_path("{{app_name}}"), "public", "images"),
+		os.path.join(frappe.get_app_path(main_app()), "public", "images"),
 		os.path.join(target_path, "docs", "img", "public_doc_assets")
 	)
 
@@ -94,7 +118,7 @@ def preprocess_mkdocs():
 	import datetime
 	year = datetime.datetime.now().year
 	brand_name = os.getenv("IQ_BRAND_NAME", "{{project_name}}")
-	filename = os.path.join(frappe.get_app_path("{{app_name}}"), "mkdocs", "mkdocs.yml")
+	filename = os.path.join(frappe.get_app_path(main_app()), "mkdocs", "mkdocs.yml")
 
 	with open(filename, "r", encoding="utf-8") as file:
 		lines = file.readlines()

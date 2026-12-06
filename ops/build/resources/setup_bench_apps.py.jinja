@@ -171,6 +171,42 @@ def _drop_yarn_lock_blocks(lockfile: Path, packages: List[str]) -> int:
     return dropped
 
 
+def write_install_apps(config_path: Path, bench_dir: Path, auto_install_apps: str,
+                       installed_apps: List[str]) -> List[str]:
+    """Record which apps 'bench new-site' should install into a new site.
+
+    Being in the bench and being installed into every site are separate
+    decisions: an app can ship in the image and still only be installed where
+    it is wanted ('bench --site X install-app <app>').
+
+    The list is written twice. common_site_config.json is what Frappe reads,
+    but at runtime sites/ is a volume that keeps the state of the image which
+    created it — an image with an additional app would never reach it. The
+    copy outside sites/ lets init_site.sh refresh it on every start.
+
+    Returns the names that were written.
+    """
+    wanted = [a.strip() for a in auto_install_apps.split(",") if a.strip()]
+
+    unknown = [a for a in wanted if a not in installed_apps]
+    if unknown:
+        # Frappe raises "App X not in apps.txt" during new-site, which would
+        # only surface when someone creates a site. Say it here instead.
+        print(f"WARNING: --auto-install-apps names apps that are not in the bench "
+              f"and are dropped: {', '.join(unknown)}")
+
+    # frappe is installed by new-site regardless, listing it would be noise.
+    apps = [a for a in wanted if a in installed_apps and a != "frappe"]
+
+    config = json.loads(config_path.read_text())
+    config["install_apps"] = apps
+    config_path.write_text(json.dumps(config))
+    (bench_dir / ".auto-install-apps").write_text(json.dumps(apps) + "\n")
+
+    print(f"install_apps (installed by 'bench new-site'): {apps or '(none)'}")
+    return apps
+
+
 def run_command(cmd: List[str], cwd: str = None, env: dict = None) -> None:
     """Run a shell command with proper error handling."""
     merged_env = {**os.environ, **(env or {})}
@@ -245,6 +281,10 @@ def main():
                         help="Frappe repository URL")
     parser.add_argument("--custom-apps", default="",
                         help="Comma-separated list of custom app URLs to install")
+    parser.add_argument("--auto-install-apps", default="",
+                        help="Comma-separated app names that 'bench new-site' should "
+                             "install. Written to install_apps in common_site_config.json. "
+                             "Empty means none; the apps still end up in the bench.")
     parser.add_argument("--local-app-path", default=f"/opt/apps/{DEFAULT_APP_NAME}",
                         help="Path to local app copied into container")
     parser.add_argument("--home-dir", default=DEFAULT_HOME_DIR,
@@ -327,7 +367,10 @@ def main():
         # Create common site config. Frappe >= 16 frontends (studio) import
         # socketio_port from it at build time; init_site.sh sets the runtime values.
         config_path = bench_dir / "sites" / "common_site_config.json"
-        config_path.write_text(json.dumps({"socketio_port": 9000, "webserver_port": 8000}, indent=1))
+        config_path.write_text(json.dumps(
+            {"socketio_port": 9000, "webserver_port": 8000, "shallow_clone": True},
+            indent=1,
+        ))
 
         # Cleanup temp
         shutil.rmtree(tmp_bench_dir)
@@ -375,13 +418,20 @@ def main():
 
             installed_apps.append(app_name)
 
-            # Update common_site_config.json
-            config = json.loads(config_path.read_text())
-            if "install_apps" not in config:
-                config["install_apps"] = []
-            if app_name not in config["install_apps"]:
-                config["install_apps"].append(app_name)
-            config_path.write_text(json.dumps(config))
+        write_install_apps(config_path, bench_dir, args.auto_install_apps,
+                           installed_apps)
+
+        # What this image ships. In the devcontainer apps/ is a volume that keeps
+        # the content of the image which created it, so an app added later never
+        # reaches an existing volume on its own. init_site.sh compares the volume
+        # against this list and points at the task that copies the rest over.
+        (bench_dir / ".image-apps").write_text("\n".join(installed_apps) + "\n")
+
+        # The app this bench exists for. Apps generated from this template all
+        # register the same bench commands, and in a bench with several of them
+        # only one registration survives — it reads this to act on the main app
+        # instead of on itself.
+        (bench_dir / ".main-app").write_text(local_app_name + "\n")
 
         # Run app-specific patches if they exist
         app_patches = bench_dir / "apps" / local_app_name / "ops" / "build" / "resources" / "app-patches.sh"

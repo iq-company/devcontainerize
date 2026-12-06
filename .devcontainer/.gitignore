@@ -1,6 +1,10 @@
 # Environment Variables
 .env
 
+# Mounts for apps with a local path, written by the devcontainer preflight
+# ('ops devcontainer-apps'). The paths differ per workstation.
+compose.dev.local-apps.yml
+
 # mounted volume
 sites
 

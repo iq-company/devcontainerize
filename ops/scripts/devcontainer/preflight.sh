@@ -72,22 +72,33 @@ if ! ls "$OPS_DIR"/build/docker/Dockerfile.* &>/dev/null; then
 		"  source .venv/bin/activate && ops dockerfile create"
 fi
 
-# 6. Image in sync with the checkout: the dev target's first tag is its content
+# 6. Mounts for apps that come from a local path. devcontainer.json names the
+#    generated compose file, so it has to exist before Compose starts — also
+#    when there is no such app.
+(cd "$OPS_DIR/.." && "$OPS_BIN" devcontainer-apps) >/dev/null || fail \
+	"The compose override for the local apps could not be written." \
+	"Check the 'apps:' block in ops/build/stages.yml:" \
+	"  source .venv/bin/activate && ops devcontainer-apps"
+
+# 7. Image in sync with the checkout: the dev target's first tag is its content
 #    checksum, so this is a no-op unless something image-relevant changed or the
 #    image is missing (the first build takes a while). Build or skip, VERSION and
 #    latest are then re-pointed at the checksum image. A failed build aborts:
 #    starting on the previous 'latest' is what this check exists to prevent.
-(cd "$OPS_DIR/.." && "$OPS_BIN" build -t dev) || fail \
+#
+#    Via the stage, not 'ops build -t dev': only the stage knows the apps block,
+#    and the apps reach the build as build args derived from it.
+(cd "$OPS_DIR/.." && "$OPS_BIN" stage build dev) || fail \
 	"Building the dev image failed (details above)." \
 	"Fix the build, then Reopen in Container. Manual path:" \
-	"  source .venv/bin/activate && ops build -t dev"
+	"  source .venv/bin/activate && ops stage build dev"
 
-# 7. IQ_IMAGE/IQ_IMAGE_TAG (ops/env/.env) name what the build produced?
+# 8. IQ_IMAGE/IQ_IMAGE_TAG (ops/env/.env) name what the build produced?
 docker image inspect "$IMG" &>/dev/null || fail \
 	"Docker image '${IMG}' not found after 'ops build -t dev'." \
 	"Check IQ_IMAGE and IQ_IMAGE_TAG in ops/env/.env."
 
-# 8. Image architecture matches the host? Tags are platform-blind — a stale
+# 9. Image architecture matches the host? Tags are platform-blind — a stale
 #    amd64 image would silently run under emulation on an arm64 machine while
 #    the apps volume keeps amd64 node_modules binaries.
 IMG_ARCH="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMG")"
@@ -98,7 +109,7 @@ esac
 [ "$IMG_ARCH" = "$WANT_ARCH" ] || [ -n "${IQ_IMAGE_PLATFORM:-}" ] || fail \
 	"Docker image '${IMG}' is ${IMG_ARCH}, but this machine expects ${WANT_ARCH}." \
 	"Rebuild it and reset the volumes (or set IQ_IMAGE_PLATFORM to keep it):" \
-	"  ops build -t dev --force" \
+	"  ops stage build dev --force" \
 	"  docker compose -p ${COMPOSE_PROJECT_NAME:-<project>} down -v"
 
 # All checks passed — clean up any previous error file
