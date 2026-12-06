@@ -1039,39 +1039,66 @@ def _get_combined_profiles(stage: dict, shared_env_file: Path, stage_env_file: P
     return sorted(profiles)
 
 
-def _save_stage_state(env_dir: Path, stage_name: str, profiles: list[str], env: dict):
+def _state_file_path(env_dir, stage_name: str) -> str:
+    """env_dir is a Path locally and a plain string on a deploy node."""
+    name = f".stage-state.{stage_name}.json"
+    return str(env_dir / name) if isinstance(env_dir, Path) else f"{env_dir}/{name}"
+
+
+def _save_stage_state(env_dir, stage_name: str, profiles: list[str], env: dict, runner=None,
+                      rollback_tag: str = ""):
     """Save the current deployment state for a stage.
 
     Written on every successful stage start/update so that rollback knows which
     profiles and image tag the PREVIOUS stack was running with.
+
+    For a remote stage the file lives on the node, next to its env files. That
+    way a rollback also works from a different workstation or from CI, which
+    never saw the state of the deploy before it.
     """
     import json
     from datetime import datetime
 
-    state_file = env_dir / f".stage-state.{stage_name}.json"
     state = {
         "timestamp": datetime.now().isoformat(),
         "profiles": profiles,
         "iq_image": env.get("IQ_IMAGE", ""),
         "iq_image_tag": env.get("IQ_IMAGE_TAG", ""),
     }
-    state_file.write_text(json.dumps(state, indent=2) + "\n")
+    # The tag the images of the version BEFORE this update were parked under.
+    # 'ops deploy --rollback' needs it; the running tag is usually ':latest'
+    # and would roll back onto the version that is already running.
+    if rollback_tag:
+        state["rollback_tag"] = rollback_tag
+    content = json.dumps(state, indent=2) + "\n"
+    path = _state_file_path(env_dir, stage_name)
+
+    if runner is not None:
+        runner.write_file(path, content)
+    else:
+        Path(path).write_text(content)
 
 
-def _load_stage_state(env_dir: Path, stage_name: str) -> dict | None:
+def _load_stage_state(env_dir, stage_name: str, runner=None) -> dict | None:
     """Load the previous deployment state for a stage.
 
     Returns None if no state file exists (first run).
     """
     import json
 
-    state_file = env_dir / f".stage-state.{stage_name}.json"
-    if state_file.exists():
-        try:
-            return json.loads(state_file.read_text())
-        except (json.JSONDecodeError, OSError):
-            return None
-    return None
+    path = _state_file_path(env_dir, stage_name)
+    if runner is not None:
+        content = runner.read_file(path)
+    else:
+        state_file = Path(path)
+        content = state_file.read_text() if state_file.exists() else ""
+
+    if not content.strip():
+        return None
+    try:
+        return json.loads(content)
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def _build_compose_cmd(stage: dict, compose_files: list, shared_env_file: Path, stage_env_file: Path) -> list:
@@ -1923,6 +1950,381 @@ def trivy_scan(stage_name: str, severity: str, full: bool, output_format: str,
             click.echo("")
 
         sys.exit(0)
+
+
+# =============================================================================
+# Deploy Command (push a stage to a remote node)
+# =============================================================================
+
+NODE_README = """# {app} — {stage}
+
+Deployed by `ops deploy {stage}` from a checkout of this app. Nothing here is
+edited by hand and nothing here is in git; the next deploy replaces compose/.
+
+    compose/   uploaded from ops/compose/ on every deploy
+    env/       .env and {env_file}, uploaded only with `ops deploy {stage} --env`
+    env/.stage-state.{stage}.json   profiles and image tag of the running stack
+
+Manual commands, from this directory:
+
+    cd compose && docker compose -f {entry} --env-file ../env/.env \\
+        --env-file ../env/{env_file} ps
+
+Updates, rollbacks and migrations belong on the client that has the code:
+
+    ops deploy {stage}              # update with migration and rollback on failure
+    ops deploy {stage} --rollback   # back to the previous images
+    ops deploy {stage} --status
+
+The app is not reachable from the internet by itself. The node's Caddy proxies
+to it; see SITE_PRIMARY and UPSTREAM in /var/docker-data/.env.
+"""
+
+
+def _deploy_config(config: dict, stage_name: str) -> dict | None:
+    """Read the stage's deploy block, with defaults filled in."""
+    stage = get_stage_config(config, stage_name)
+    deploy = stage.get("deploy")
+    if not deploy or not deploy.get("host"):
+        return None
+
+    app_name = get_app_name()
+    path = str(deploy.get("path") or f"/var/docker-data/apps/{app_name}").rstrip("/")
+    images = deploy.get("images", "ssh")
+    if images not in ("ssh", "registry"):
+        raise click.ClickException(
+            f"deploy.images must be 'ssh' or 'registry', not '{images}'"
+        )
+
+    return {
+        "host": deploy["host"],
+        "path": path,
+        "images": images,
+        "compose_dir": f"{path}/compose",
+        "env_dir": f"{path}/env",
+    }
+
+
+def _read_env_values(runner, local_file: Path, remote_file: str) -> dict:
+    """Env values from the local file if it exists, otherwise from the node.
+
+    Without --env the stage env file may only exist on the node, and the image
+    reference to deploy can be defined in it.
+    """
+    text = ""
+    if local_file and Path(local_file).is_file():
+        text = Path(local_file).read_text()
+    elif runner is not None:
+        text = runner.read_file(remote_file)
+
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
+def _check_remote_config(runner, base_cmd: list, env: dict) -> None:
+    """Let the node resolve its own compose config and check what it points at.
+
+    Catches the two things that only break on a node: a `build:` context or a
+    bind mount pointing into the checkout. Only ops/compose/ is uploaded, so
+    those paths do not exist there — and a `build:` section with a missing
+    context turns into a confusing error halfway through the update.
+    """
+    import json
+
+    result = runner.run(base_cmd + ["config", "--format", "json"], capture=True, env=env)
+    if result.returncode != 0:
+        raise click.ClickException(
+            "The node cannot resolve the compose config:\n"
+            f"   {(result.stderr or '').strip()}"
+        )
+
+    try:
+        doc = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        return  # Older compose without --format json: skip, not worth failing over.
+
+    problems = []
+    for name, service in (doc.get("services") or {}).items():
+        build = service.get("build")
+        context = build.get("context") if isinstance(build, dict) else build
+        if context and not runner.path_exists(context):
+            problems.append(f"{name}: build context {context} does not exist on the node")
+        for volume in service.get("volumes") or []:
+            if isinstance(volume, dict) and volume.get("type") == "bind":
+                source = volume.get("source")
+                if source and not runner.path_exists(source):
+                    problems.append(f"{name}: bind mount {source} does not exist on the node")
+
+    for problem in problems:
+        click.echo(f"   ⚠️  {problem}")
+    if problems:
+        click.echo("      Compose only builds when an image is missing, so this is often")
+        click.echo("      harmless — but the service cannot be rebuilt on the node.")
+
+
+@ops.command("deploy")
+@click.argument("stage_name")
+@click.option("--env", "push_env", is_flag=True, help="Also upload .env and the stage env file")
+@click.option("--init", is_flag=True, help="Create the directories on the node (first deploy)")
+@click.option("--rollback", is_flag=True, help="Roll back to the previously tagged images")
+@click.option("--status", is_flag=True, help="Show container status on the node and exit")
+@click.option("--logs", is_flag=True, help="Show recent logs from the node and exit")
+@click.option("--skip-images", is_flag=True, help="Do not transfer images (they are already there)")
+def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
+           status: bool, logs: bool, skip_images: bool):
+    """Deploy a stage to the node configured in ops/build/stages.yml.
+
+    The client does the thinking, the node only runs containers: compose files
+    and images go over SSH, then the same update orchestrator that drives a
+    local `ops stage run --update` runs its steps on the node.
+
+    Secrets stay put. Env files are uploaded only with --env; on an update they
+    are already on the node and the client does not need to know them.
+
+    Examples:
+        ops deploy prod --init --env    # first deploy
+        ops deploy prod                 # update: migrate, switch, rollback on failure
+        ops deploy prod --rollback
+    """
+    remote_mod = _import_sibling_module("ops_remote")
+    _update_mod = _import_sibling_module("ops_update")
+
+    config = load_stages_config()
+    stages = config.get("stages", {})
+    if stage_name not in stages:
+        available = ", ".join(stages.keys()) if stages else "none"
+        raise click.ClickException(f"Stage '{stage_name}' not found. Available: {available}")
+
+    dep = _deploy_config(config, stage_name)
+    if not dep:
+        raise click.ClickException(
+            f"Stage '{stage_name}' has no deploy block. Add one to ops/build/stages.yml:\n\n"
+            f"  {stage_name}:\n"
+            f"    deploy:\n"
+            f"      host: iq@deploy-node.iq\n"
+            f"      images: ssh"
+        )
+
+    stage = get_stage_config(config, stage_name)
+    app_root = get_app_root()
+    app_name = get_app_name()
+    env_file_name = stage.get("env_file", f".env.{stage_name}")
+
+    local_compose_dir = app_root / "ops" / "compose"
+    local_env_dir = app_root / "ops" / "env"
+
+    compose_files = get_compose_files(stage)
+    if not compose_files:
+        raise click.ClickException(
+            f"No compose entry file for stage '{stage_name}' in {local_compose_dir}"
+        )
+    # On the node the command runs inside compose/, so the -f path is the bare
+    # file name. An absolute path from this checkout would not exist there.
+    entry_file = Path(compose_files[0]).name
+
+    runner = remote_mod.RemoteRunner(dep["host"], dep["compose_dir"])
+
+    click.echo(f"🚢 Deploy '{stage_name}' → {dep['host']}:{dep['path']}")
+
+    # ── Preflight ───────────────────────────────────────────────────
+    probe = runner.run(["docker", "compose", "version", "--short"], capture=True, cwd="/")
+    if probe.returncode != 0:
+        raise click.ClickException(
+            f"Cannot run docker compose on {dep['host']}: "
+            f"{(probe.stderr or '').strip() or 'ssh failed'}\n"
+            f"   Check: ssh {dep['host']} docker compose version"
+        )
+    click.echo(f"   node: docker compose {probe.stdout.strip()}")
+
+    base_cmd = ["docker", "compose", "-f", entry_file,
+                "--env-file", "../env/.env",
+                "--env-file", f"../env/{env_file_name}"]
+
+    # ── Read-only shortcuts ─────────────────────────────────────────
+    if status or logs:
+        if not runner.path_exists(dep["compose_dir"]):
+            raise click.ClickException(f"Nothing deployed yet at {dep['path']}")
+        sub = ["ps"] if status else ["logs", "--tail", "100"]
+        sys.exit(runner.run(base_cmd + sub).returncode)
+
+    # ── Directories ─────────────────────────────────────────────────
+    if not runner.path_exists(dep["path"]):
+        if not init:
+            raise click.ClickException(
+                f"{dep['path']} does not exist on {dep['host']}.\n"
+                f"   First deploy: ops deploy {stage_name} --init --env\n"
+                f"   If the path looks wrong, check deploy.path in ops/build/stages.yml"
+            )
+        runner.makedirs(dep["path"])
+    runner.makedirs(dep["env_dir"], mode=0o700)
+
+    # ── Compose files and README ────────────────────────────────────
+    # Not on rollback: the point of a rollback is to change as little as
+    # possible. Uploading this checkout's compose files could replace exactly
+    # the change that is being rolled back.
+    if not rollback:
+        click.echo("   uploading compose/")
+        runner.upload_dir(local_compose_dir, dep["compose_dir"], excludes=["__pycache__", "*.pyc"])
+        runner.write_file(
+            f"{dep['path']}/README.md",
+            NODE_README.format(app=app_name, stage=stage_name,
+                               env_file=env_file_name, entry=entry_file),
+        )
+
+    # ── Env files ───────────────────────────────────────────────────
+    if rollback:
+        pass
+    elif push_env:
+        for name in (".env", env_file_name):
+            local = local_env_dir / name
+            if not local.is_file():
+                raise click.ClickException(
+                    f"{local} not found. Create it first: ops stage env {stage_name}"
+                )
+            # 0600: these hold the database and admin passwords.
+            runner.upload_file(local, f"{dep['env_dir']}/{name}", mode=0o600)
+            click.echo(f"   uploading env/{name}")
+    else:
+        missing = [n for n in (".env", env_file_name)
+                   if not runner.path_exists(f"{dep['env_dir']}/{n}")]
+        if missing:
+            raise click.ClickException(
+                f"Missing on the node: {', '.join('env/' + m for m in missing)}\n"
+                f"   Upload them once with: ops deploy {stage_name} --env"
+            )
+
+    # ── Resolve images and profiles ─────────────────────────────────
+    shared_vals = _read_env_values(runner, local_env_dir / ".env", f"{dep['env_dir']}/.env")
+    stage_vals = _read_env_values(runner, local_env_dir / env_file_name,
+                                  f"{dep['env_dir']}/{env_file_name}")
+
+    def env_lookup(key: str) -> str:
+        return stage_vals.get(key) or shared_vals.get(key) or ""
+
+    has_registry = stage_has_registry_image(config, stage_name)
+    image_name = get_stage_image_name(config, stage_name)
+
+    iq_image = env_lookup("IQ_IMAGE")
+    iq_tag = env_lookup("IQ_IMAGE_TAG")
+    if not iq_image:
+        if has_registry:
+            iq_image, iq_tag = parse_image_reference(stage["image"])
+        else:
+            iq_image, iq_tag = image_name, (iq_tag or "latest")
+    iq_tag = iq_tag or "latest"
+
+    proxy_image = env_lookup("IQ_PROXY_IMAGE") or f"{get_image_prefix()}-proxy"
+    proxy_tag = env_lookup("IQ_PROXY_IMAGE_TAG") or "latest"
+
+    env = os.environ.copy()
+    env["STAGE_ENV_FILE"] = env_file_name
+    env["IQ_IMAGE"] = iq_image
+    env["IQ_IMAGE_TAG"] = iq_tag
+
+    # Profiles: stages.yml first, then the env files, same precedence as a
+    # local run. Passed only via COMPOSE_PROFILES because Compose v2 lets
+    # --profile override the variable instead of merging with it.
+    profiles = set(stage.get("profiles", []))
+    excludes = set()
+    for values in (shared_vals, stage_vals):
+        for entry in (values.get("COMPOSE_PROFILES") or "").split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            (excludes if entry.startswith("-") else profiles).add(entry.lstrip("-"))
+    combined_profiles = sorted(profiles - excludes)
+    env["COMPOSE_PROFILES"] = ",".join(combined_profiles)
+    click.echo(f"   image: {iq_image}:{iq_tag}   profiles: {', '.join(combined_profiles) or '(none)'}")
+
+    # ── Validate the config on the node ─────────────────────────────
+    if not rollback:
+        _check_remote_config(runner, base_cmd, env)
+
+    # ── Images ──────────────────────────────────────────────────────
+    if skip_images or rollback:
+        pass
+    elif dep["images"] == "registry":
+        if not has_registry:
+            raise click.ClickException(
+                f"deploy.images is 'registry' but stage '{stage_name}' has no 'image:' "
+                f"pointing at one. Either set it, or use images: ssh."
+            )
+        click.echo("   images: pulled on the node from the registry")
+    else:
+        click.echo("   transferring images")
+        for ref in (f"{iq_image}:{iq_tag}", f"{proxy_image}:{proxy_tag}"):
+            local_id = remote_mod.local_image_id(ref)
+            if not local_id:
+                click.echo(f"   {ref} not built locally, skipping")
+                continue
+            if local_id == runner.image_id(ref):
+                click.echo(f"   {ref} already current on the node")
+                continue
+            if not runner.send_image(ref, echo=click.echo):
+                raise click.ClickException(f"Transfer of {ref} failed")
+
+    # ── Start or update ─────────────────────────────────────────────
+    running = runner.run(base_cmd + ["ps", "-q"], capture=True, env=env)
+    is_running = bool((running.stdout or "").strip())
+
+    if not is_running and not rollback:
+        click.echo("   nothing running yet — starting the stack")
+        result = runner.run(base_cmd + ["up", "-d"], env=env)
+        if result.returncode != 0:
+            raise click.ClickException("docker compose up failed on the node")
+        _save_stage_state(dep["env_dir"], stage_name, combined_profiles, env, runner=runner)
+        click.echo(f"\n✅ '{stage_name}' is up on {dep['host']}.")
+        click.echo("   Route it: set SITE_PRIMARY and UPSTREAM in the node's .env,")
+        click.echo("   then run 'sudo /opt/iq-node/run.sh' there.")
+        sys.exit(0)
+
+    previous_state = _load_stage_state(dep["env_dir"], stage_name, runner=runner) or {}
+    rollback_profiles = previous_state.get("profiles") or combined_profiles
+
+    ctx = _update_mod.create_update_context(
+        stage_name=stage_name,
+        stage=stage,
+        config=config,
+        app_root=app_root,
+        compose_dir=dep["compose_dir"],
+        env_dir=dep["env_dir"],
+        base_cmd=base_cmd,
+        env=env,
+        image_name=image_name,
+        # The node never pulls in ssh mode: the images are already loaded.
+        has_registry=has_registry and dep["images"] == "registry",
+        was_running=is_running,
+        rollback_profiles=rollback_profiles,
+        runner=runner,
+    )
+    # The node has no checkout to rebuild an old image from, so it keeps the
+    # previous generation for '--rollback'.
+    ctx.keep_rollback_images = True
+    orchestrator = _update_mod.UpdateOrchestrator(ctx)
+
+    if rollback:
+        rollback_tag = os.environ.get("ROLLBACK_TAG") or previous_state.get("rollback_tag", "")
+        if not rollback_tag:
+            raise click.ClickException(
+                "Cannot determine the rollback tag — the node has no previous version "
+                "recorded (was the last deploy the first one?).\n"
+                "   Set ROLLBACK_TAG, or check "
+                f"{dep['env_dir']}/.stage-state.{stage_name}.json on the node."
+            )
+        ctx.rollback_tag = rollback_tag
+        sys.exit(0 if orchestrator.run_single_step("rollback") else 1)
+
+    def _on_success(updated_env: dict):
+        _save_stage_state(dep["env_dir"], stage_name, combined_profiles, updated_env,
+                          runner=runner, rollback_tag=ctx.rollback_tag)
+
+    sys.exit(0 if orchestrator.run_full_update(save_state_callback=_on_success) else 1)
 
 
 # =============================================================================

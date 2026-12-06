@@ -32,6 +32,7 @@ apps:
 #               - webdb: Database admin UI
 #               These are COMBINED with COMPOSE_PROFILES from .env (not overwritten)
 #   - extends: inherit from another stage (inherits target if not overridden)
+#   - deploy: run this stage on a remote node instead of locally (see below)
 #
 # Image resolution for `bench ops stage run`:
 #   Priority: .env files > stages.yml > Docker Compose default
@@ -63,6 +64,40 @@ apps:
 # IMPORTANT: If a stage customizes `apps`, it needs its own image!
 #   - Set `image_suffix` to create a distinct image name
 #   - `bench ops stage build <stage>` will build with stage-specific apps
+#
+# =============================================================================
+# Remote stages: the `deploy` block
+# =============================================================================
+# A stage with a `deploy` block runs on a node instead of on this machine.
+# `ops deploy <stage>` uploads ops/compose/ and the images.
+# It then runs the same update steps as `ops stage run <stage> --update`.
+# Over SSH on the remote node.
+#
+#   deploy:
+#     host: iq@deploy-frappe-1.iq   # REQUIRED. Anything ssh understands.
+#     path: /var/docker-data/apps/{{ app_name }}   # default, rarely needs changing
+#     images: ssh                   # ssh (default) | registry
+#
+#   images: ssh        `docker save | zstd | ssh | docker load`.
+#                      No registry needed. It's just pushed from the client
+#                      Only transfers when the image ID differs from the node's.
+#   images: registry   The node pulls by itself.
+#                      Requires `image:` pointing at a registry it can reach, 
+#                      plus a one-time `docker login` there.
+#
+# The node only holds compose/, env/ and the state file.
+# Env files are uploaded with `--env`.
+#
+# On a plain update they are already there and this machine does not need to know the passwords.
+#
+#   ops deploy prod --init --env   # first deploy
+#   ops deploy prod                # update, rolls back by itself on failure
+#   ops deploy prod --rollback     # back to the previous images
+#   ops deploy prod --status
+#
+# Ports: on a public node nothing may bind 0.0.0.0 — Docker inserts its
+# iptables rules ahead of the host firewall. Bind to the Caddy network gateway
+# instead and let the node's Caddy do TLS; see FRONTEND_PORT in ops/env/.
 
 stages:
   # Development stage - used by VSCode devcontainer
@@ -109,3 +144,16 @@ stages:
 #        ref: v15.47.0               # Pin to specific version
 #      - name: {{ app_name }}
 #        ref: v1.0.0                 # Pin to release tag
+#
+#  # Production on a remote node, with everything in one place
+#  prod:
+#    target: release
+#    env_file: .env.prod
+#    profiles:
+#      - db
+#      - redis
+#      - init                        # INIT_MODE=wait in .env.prod: no auto-migrate
+#      - stack
+#    deploy:
+#      host: iq@deploy-frappe-1.iq
+#      images: ssh

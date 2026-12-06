@@ -15,7 +15,6 @@ Hook system:
 
 import importlib
 import json
-import subprocess
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -49,12 +48,22 @@ class UpdateContext:
     env: dict = field(default_factory=dict)
     base_cmd: list = field(default_factory=list)
 
+    # Where docker runs. A LocalRunner behaves exactly like the plain
+    # subprocess calls this module used before; a RemoteRunner sends the same
+    # commands to a deploy node over SSH. Every step goes through ctx.run(),
+    # so no step needs to know which one it got.
+    runner: object = None
+
     # Image management
     image_name: str = ""
     rollback_tag: str = ""
     tagged_images: dict = field(default_factory=dict)
     has_registry: bool = False
     was_running: bool = False
+    # Deploy nodes keep the previous images so a later 'ops deploy --rollback'
+    # still has something to go back to. Locally a rebuild is one command away,
+    # so there the images are dropped after a successful update as before.
+    keep_rollback_images: bool = False
 
     # Env files
     shared_env_file: Path = None
@@ -68,37 +77,72 @@ class UpdateContext:
     # Error tracking
     errors: list = field(default_factory=list)
 
+    # Env files already read, so a remote lookup costs one round trip per file
+    # instead of one per key.
+    _env_file_cache: dict = field(default_factory=dict)
+
     def add_error(self, step: str, message: str):
         """Add an error to the context."""
         self.errors.append({"step": step, "message": message, "time": datetime.now().isoformat()})
+
+    def run(self, cmd, capture=False, env=None, cwd=None):
+        """Run a command where this stage's docker lives."""
+        return self.runner.run(
+            cmd,
+            capture=capture,
+            env=self.env if env is None else env,
+            cwd=self.compose_dir if cwd is None else cwd,
+        )
 
     def env_value(self, key: str) -> str:
         """Look up a setting like Compose does: process env, then stage env file, then shared."""
         if self.env.get(key):
             return self.env[key]
         for path in (self.stage_env_file, self.shared_env_file):
-            value = _read_env_file(path).get(key) if path else None
+            if not path:
+                continue
+            if path not in self._env_file_cache:
+                self._env_file_cache[path] = _parse_env(self.runner.read_file(path))
+            value = self._env_file_cache[path].get(key)
             if value:
                 return value
         return ""
 
-    def run_bench(self, site_name: str, *args: str) -> subprocess.CompletedProcess:
+    def run_bench(self, site_name: str, *args: str):
         """Run a bench command for the site inside the stage's backend container."""
         cmd = self.base_cmd + ["exec", "-T", "backend", "bench", "--site", site_name, *args]
-        return subprocess.run(cmd, cwd=self.compose_dir, env=self.env, capture_output=True, text=True)
+        return self.run(cmd, capture=True)
 
 
-def _read_env_file(path: Path) -> dict:
+def _parse_env(text: str) -> dict:
     values = {}
-    if not path.is_file():
-        return values
-    for line in path.read_text().splitlines():
+    for line in (text or "").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip("'\"")
     return values
+
+
+def _read_env_file(path: Path) -> dict:
+    """Read a local env file. Kept for callers outside the orchestrator."""
+    p = Path(path)
+    return _parse_env(p.read_text()) if p.is_file() else {}
+
+
+def _load_sibling(name: str):
+    """Import a module next to this file.
+
+    Not a plain import: ops.py loads this module by path without putting the
+    scripts directory on sys.path, so `import ops_remote` would only work when
+    ops.py happens to be started from that directory.
+    """
+    module_path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, module_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 @dataclass
@@ -214,13 +258,7 @@ class StopWorkersStep(UpdateStep):
         services_to_stop = ["scheduler", "queue-short", "queue-long"]
 
         for service in services_to_stop:
-            cmd = self.ctx.base_cmd + ["stop", service]
-            result = subprocess.run(
-                cmd,
-                cwd=self.ctx.compose_dir,
-                env=self.ctx.env,
-                capture_output=True
-            )
+            self.ctx.run(self.ctx.base_cmd + ["stop", service], capture=True)
             # Ignore errors if service doesn't exist
 
         self.log("Waiting for workers to finish current jobs...")
@@ -282,14 +320,7 @@ class TagImagesStep(UpdateStep):
         self.log(f"Tagging images with: {self.ctx.rollback_tag}")
 
         # Get running images
-        cmd = self.ctx.base_cmd + ["ps", "--format", "json"]
-        result = subprocess.run(
-            cmd,
-            cwd=self.ctx.compose_dir,
-            env=self.ctx.env,
-            capture_output=True,
-            text=True
-        )
+        result = self.ctx.run(self.ctx.base_cmd + ["ps", "--format", "json"], capture=True)
 
         if result.returncode != 0 or not result.stdout.strip():
             self.log("No running containers found", "warning")
@@ -312,9 +343,9 @@ class TagImagesStep(UpdateStep):
         # the name (e.g. :latest) already points to the new image, and the old one
         # is only reachable by ID.
         for service, container_id in containers.items():
-            inspect = subprocess.run(
+            inspect = self.ctx.run(
                 ["docker", "inspect", container_id, "--format", "{{.Image}} {{.Config.Image}}"],
-                capture_output=True, text=True
+                capture=True,
             )
             if inspect.returncode != 0:
                 self.log(f"  Could not inspect {service}: {inspect.stderr.strip()}", "warning")
@@ -325,7 +356,7 @@ class TagImagesStep(UpdateStep):
             base_image = name if name and "/" not in tag else image_ref
             rollback_image = f"{base_image}:{self.ctx.rollback_tag}"
 
-            result = subprocess.run(["docker", "tag", image_id, rollback_image], capture_output=True, text=True)
+            result = self.ctx.run(["docker", "tag", image_id, rollback_image], capture=True)
             if result.returncode != 0:
                 self.log(f"  Could not tag {service}: {result.stderr.strip()}", "warning")
                 continue
@@ -360,8 +391,7 @@ class PullImagesStep(UpdateStep):
 
         self.log("Pulling new images from registry...")
 
-        cmd = self.ctx.base_cmd + ["pull"]
-        result = subprocess.run(cmd, cwd=self.ctx.compose_dir, env=self.ctx.env)
+        result = self.ctx.run(self.ctx.base_cmd + ["pull"])
 
         if result.returncode != 0:
             self.log("Failed to pull images", "error")
@@ -383,16 +413,40 @@ class MigrateStep(UpdateStep):
         self.log("Running init service (migrations)...")
         self.log("  Old services continue running during migration", "info")
 
-        cmd = self.ctx.base_cmd + ["up", "init", "--wait", "--no-deps"]
-        result = subprocess.run(cmd, cwd=self.ctx.compose_dir, env=self.ctx.env)
+        result = self.ctx.run(self.ctx.base_cmd + ["up", "init", "--wait", "--no-deps"])
 
-        if result.returncode != 0:
+        # '--wait' waits for a service to be running or healthy, so a one-shot
+        # init that does its job and exits makes Compose return non-zero even
+        # on success. Ask the container itself before calling it a failure.
+        if result.returncode != 0 and self._init_exit_code() != 0:
             self.log("Migration failed!", "error")
             self.ctx.add_error(self.name, "init service failed")
             return False
 
         self.log("Migration completed successfully", "success")
         return True
+
+    def _init_exit_code(self):
+        """Exit code of the init container, or None if it cannot be determined."""
+        result = self.ctx.run(
+            self.ctx.base_cmd + ["ps", "-a", "--format", "json", "init"], capture=True
+        )
+        if result.returncode != 0:
+            return None
+
+        for line in (result.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            # A still-running init has no meaningful exit code yet; '--wait'
+            # already failed, so do not pass it off as success.
+            if entry.get("State") == "exited":
+                return entry.get("ExitCode")
+        return None
 
 
 class ClearCacheStep(UpdateStep):
@@ -450,8 +504,7 @@ class StartNewStackStep(UpdateStep):
     def execute(self) -> bool:
         self.log("Starting services with new images (brief downtime)...")
 
-        cmd = self.ctx.base_cmd + ["up", "-d", "--force-recreate"]
-        result = subprocess.run(cmd, cwd=self.ctx.compose_dir, env=self.ctx.env)
+        result = self.ctx.run(self.ctx.base_cmd + ["up", "-d", "--force-recreate"])
 
         if result.returncode != 0:
             self.log("Failed to start services!", "error")
@@ -474,13 +527,8 @@ class VerifyServicesStep(UpdateStep):
 
         time.sleep(3)  # Brief wait for containers to stabilize
 
-        cmd = self.ctx.base_cmd + ["ps", "--filter", "status=running", "-q"]
-        result = subprocess.run(
-            cmd,
-            cwd=self.ctx.compose_dir,
-            env=self.ctx.env,
-            capture_output=True,
-            text=True
+        result = self.ctx.run(
+            self.ctx.base_cmd + ["ps", "--filter", "status=running", "-q"], capture=True
         )
 
         if not result.stdout.strip():
@@ -505,17 +553,13 @@ class CleanupRollbackImagesStep(UpdateStep):
             self.log("No rollback images to clean", "info")
             return True
 
+        if self.ctx.keep_rollback_images:
+            return self._prune_older()
+
         self.log("Cleaning up rollback images...")
 
         # Get current images
-        cmd = self.ctx.base_cmd + ["ps", "--format", "json"]
-        result = subprocess.run(
-            cmd,
-            cwd=self.ctx.compose_dir,
-            env=self.ctx.env,
-            capture_output=True,
-            text=True
-        )
+        result = self.ctx.run(self.ctx.base_cmd + ["ps", "--format", "json"], capture=True)
 
         new_images = {}
         if result.returncode == 0 and result.stdout.strip():
@@ -541,13 +585,13 @@ class CleanupRollbackImagesStep(UpdateStep):
             current_id = ""
             if current_ref:
                 id_cmd = ["docker", "image", "inspect", current_ref, "--format", "{{.Id}}"]
-                id_result = subprocess.run(id_cmd, capture_output=True, text=True)
+                id_result = self.ctx.run(id_cmd, capture=True)
                 current_id = id_result.stdout.strip() if id_result.returncode == 0 else ""
 
             # Only remove if IDs differ (actual update happened)
             if rollback_id and current_id and rollback_id != current_id:
                 rm_cmd = ["docker", "rmi", rollback_ref]
-                rm_result = subprocess.run(rm_cmd, capture_output=True)
+                rm_result = self.ctx.run(rm_cmd, capture=True)
                 if rm_result.returncode == 0:
                     self.log(f"  Removed: {rollback_ref}")
                     removed += 1
@@ -555,6 +599,36 @@ class CleanupRollbackImagesStep(UpdateStep):
                 self.log(f"  Kept (same version): {rollback_ref}")
 
         self.log(f"Cleaned up {removed} rollback images", "success")
+        return True
+
+    def _prune_older(self) -> bool:
+        """Keep the images this update just tagged, drop the ones before them.
+
+        A deploy target has no checkout to rebuild an old version from, so the
+        previous images have to stay for 'ops deploy --rollback' to mean
+        anything. Keeping exactly one generation bounds the disk cost.
+        """
+        self.log(f"Keeping rollback images: {self.ctx.rollback_tag}")
+
+        keep = {info["rollback_ref"] for info in self.ctx.tagged_images.values()}
+        repos = {ref.rsplit(":", 1)[0] for ref in keep}
+
+        result = self.ctx.run(
+            ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], capture=True
+        )
+        if result.returncode != 0:
+            return True
+
+        removed = 0
+        for ref in (result.stdout or "").split():
+            repo, _, tag = ref.rpartition(":")
+            if repo not in repos or not tag.startswith("pre-update-") or ref in keep:
+                continue
+            if self.ctx.run(["docker", "rmi", ref], capture=True).returncode == 0:
+                self.log(f"  Removed older: {ref}")
+                removed += 1
+
+        self.log(f"Removed {removed} older rollback images", "success")
         return True
 
 
@@ -574,12 +648,48 @@ class RollbackStep(UpdateStep):
     order = 100
     can_run_isolated = True
 
+    def _discover_tagged_images(self) -> dict:
+        """Find the rollback images by their tag.
+
+        TagImagesStep fills ctx.tagged_images during a full update. Run on its
+        own (--only-rollback, or ops deploy --rollback from another machine)
+        that dict is empty, so the images are looked up by the tag instead.
+        """
+        found = {}
+        if not self.ctx.rollback_tag:
+            return found
+
+        candidates = {"backend": self.ctx.image_name}
+        proxy = self.ctx.env_value("IQ_PROXY_IMAGE")
+        if proxy:
+            candidates["frontend"] = proxy
+
+        for service, image in candidates.items():
+            ref = f"{image}:{self.ctx.rollback_tag}"
+            result = self.ctx.run(
+                ["docker", "image", "inspect", ref, "--format", "{{.Id}}"], capture=True
+            )
+            if result.returncode == 0:
+                found[service] = {
+                    "rollback_ref": ref,
+                    "image_id": result.stdout.strip(),
+                    "original_ref": ref,
+                }
+        return found
+
     def execute(self) -> bool:
         if not self.ctx.tagged_images:
-            self.log("No rollback images available", "error")
+            self.ctx.tagged_images = self._discover_tagged_images()
+        if not self.ctx.tagged_images:
+            self.log(
+                f"No images tagged '{self.ctx.rollback_tag or '(no tag)'}' found", "error"
+            )
+            self.log("  Nothing to roll back to. Check: docker images | grep pre-update", "info")
             return False
 
         self.log("Rolling back to previous images...")
+        for service, info in self.ctx.tagged_images.items():
+            self.log(f"  {service}: {info['rollback_ref']}")
 
         # Build rollback env from the PREVIOUS state, not the (possibly changed) current env
         rollback_env = self.ctx.env.copy()
@@ -598,13 +708,11 @@ class RollbackStep(UpdateStep):
             self.log("  No previous profile state — using current profiles", "warning")
 
         # Stop current containers
-        stop_cmd = self.ctx.base_cmd + ["down"]
-        subprocess.run(stop_cmd, cwd=self.ctx.compose_dir, env=rollback_env, capture_output=True)
+        self.ctx.run(self.ctx.base_cmd + ["down"], env=rollback_env, capture=True)
 
         # Start with rollback images (--no-build: never try to build during rollback,
         # services with build: context would fail if the Dockerfile is broken)
-        up_cmd = self.ctx.base_cmd + ["up", "-d", "--no-build"]
-        result = subprocess.run(up_cmd, cwd=self.ctx.compose_dir, env=rollback_env)
+        result = self.ctx.run(self.ctx.base_cmd + ["up", "-d", "--no-build"], env=rollback_env)
 
         if result.returncode == 0:
             self.log("Rollback successful - previous version restored", "success")
@@ -907,11 +1015,24 @@ def create_update_context(
     has_registry: bool,
     was_running: bool,
     rollback_profiles: list | None = None,
+    runner=None,
 ) -> UpdateContext:
-    """Create an UpdateContext with all required data."""
+    """Create an UpdateContext with all required data.
+
+    compose_dir, env_dir and the two env file paths are wherever docker runs:
+    local paths for a local stage, paths on the node for a remote one. Without
+    a runner the context behaves exactly like before deploy existed.
+    """
     from datetime import datetime
 
     env_file_name = stage.get("env_file", ".env.dev")
+
+    if runner is None:
+        runner = _load_sibling("ops_remote").LocalRunner(compose_dir)
+
+    def _join(base, name):
+        # env_dir is a Path locally and a plain string on a node; both need /.
+        return base / name if isinstance(base, Path) else f"{base}/{name}"
 
     return UpdateContext(
         stage_name=stage_name,
@@ -920,12 +1041,13 @@ def create_update_context(
         app_root=app_root,
         env=env,
         base_cmd=base_cmd,
+        runner=runner,
         image_name=image_name,
         rollback_tag=f"pre-update-{datetime.now().strftime('%Y%m%d-%H%M%S')}",
         has_registry=has_registry,
         was_running=was_running,
-        shared_env_file=env_dir / ".env",
-        stage_env_file=env_dir / env_file_name,
+        shared_env_file=_join(env_dir, ".env"),
+        stage_env_file=_join(env_dir, env_file_name),
         env_file_name=env_file_name,
         rollback_profiles=rollback_profiles or [],
     )
