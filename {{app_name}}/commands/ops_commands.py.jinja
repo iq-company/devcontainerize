@@ -29,7 +29,25 @@ from frappe.commands import pass_context
 # Load standalone ops CLI
 # =============================================================================
 
-_standalone_path = Path(__file__).resolve().parents[2] / "ops" / "scripts" / "ops.py"
+from .dist_commands import main_app
+
+
+def _main_app_root() -> Path:
+    """App root of the app this bench exists for.
+
+    'ops' is a bench command group like any other, so in a bench holding
+    several apps generated from this template only one registration of it
+    survives. It has to drive the main app -- its stages, its images, its
+    env files -- no matter which app happened to register it.
+    """
+    own = Path(__file__).resolve().parents[2]
+    candidate = own.parent / main_app()
+    if candidate != own and (candidate / "ops" / "scripts" / "ops.py").is_file():
+        return candidate
+    return own
+
+
+_standalone_path = _main_app_root() / "ops" / "scripts" / "ops.py"
 
 if not _standalone_path.exists():
     raise ImportError(
