@@ -2099,15 +2099,20 @@ def _read_env_values(runner, local_file: Path, remote_file: str) -> dict:
     return values
 
 
-def _check_remote_config(runner, base_cmd: list, env: dict) -> None:
+def _check_remote_config(runner, base_cmd: list, env: dict, shipped: set = None) -> None:
     """Let the node resolve its own compose config and check what it points at.
 
     Catches the two things that only break on a node: a `build:` context or a
     bind mount pointing into the checkout. Only ops/compose/ is uploaded, so
     those paths do not exist there — and a `build:` section with a missing
     context turns into a confusing error halfway through the update.
+
+    A missing context is not a problem for a service whose image the deploy
+    brings along: compose only builds when the image is absent.
     """
     import json
+
+    shipped = shipped or set()
 
     result = runner.run(base_cmd + ["config", "--format", "json"], capture=True, env=env)
     if result.returncode != 0:
@@ -2125,7 +2130,8 @@ def _check_remote_config(runner, base_cmd: list, env: dict) -> None:
     for name, service in (doc.get("services") or {}).items():
         build = service.get("build")
         context = build.get("context") if isinstance(build, dict) else build
-        if context and not runner.path_exists(context):
+        if (context and service.get("image") not in shipped
+                and not runner.path_exists(context)):
             problems.append(f"{name}: build context {context} does not exist on the node")
         for volume in service.get("volumes") or []:
             if isinstance(volume, dict) and volume.get("type") == "bind":
@@ -2293,6 +2299,7 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
 
     proxy_image = env_lookup("IQ_PROXY_IMAGE") or f"{get_image_prefix()}-proxy"
     proxy_tag = env_lookup("IQ_PROXY_IMAGE_TAG") or "latest"
+    proxy_ref = f"{proxy_image}:{proxy_tag}"
 
     env = os.environ.copy()
     env["STAGE_ENV_FILE"] = env_file_name
@@ -2316,7 +2323,8 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
 
     # ── Validate the config on the node ─────────────────────────────
     if not rollback:
-        _check_remote_config(runner, base_cmd, env)
+        _check_remote_config(runner, base_cmd, env,
+                             shipped={f"{iq_image}:{iq_tag}", proxy_ref})
 
     # ── Images ──────────────────────────────────────────────────────
     if skip_images or rollback:
@@ -2329,8 +2337,20 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
             )
         click.echo("   images: pulled on the node from the registry")
     else:
+        # The node has no build context — only compose/ and env/ are uploaded.
+        # Compose would try to build the proxy there and fail, so build it here
+        # while its context is within reach.
+        caddy_context = app_root / "ops" / "build" / "resources" / "caddy"
+        if ("stack" in combined_profiles
+                and not remote_mod.local_image_id(proxy_ref)
+                and caddy_context.is_dir()):
+            click.echo(f"   building {proxy_ref}")
+            build = subprocess.run(["docker", "build", "-t", proxy_ref, str(caddy_context)])
+            if build.returncode != 0:
+                raise click.ClickException(f"Building {proxy_ref} failed")
+
         click.echo("   transferring images")
-        for ref in (f"{iq_image}:{iq_tag}", f"{proxy_image}:{proxy_tag}"):
+        for ref in (f"{iq_image}:{iq_tag}", proxy_ref):
             local_id = remote_mod.local_image_id(ref)
             if not local_id:
                 click.echo(f"   {ref} not built locally, skipping")
