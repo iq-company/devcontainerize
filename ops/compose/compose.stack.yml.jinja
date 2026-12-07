@@ -24,7 +24,8 @@ x-backend-defaults: &backend_defaults
 services:
   backend:
     <<: *backend_defaults
-    command: bench serve
+    # Use image default CMD to run gunicorn with: /srv/gunicorn.conf.py
+    # Tune with envs: GUNICORN_WORKERS, GUNICORN_THREADS, GUNICORN_TIMEOUT
 
   frontend:
     # Caddy with cache-handler, Caddyfile and entrypoint baked in. Built when the
