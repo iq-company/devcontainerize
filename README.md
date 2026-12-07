@@ -4,7 +4,8 @@ A `copier`-based template for creating devcontainerized Frappe app projects with
 
 ## Table of Contents
 
-- [Quick Start](#quick-start)
+- [Quick Launch: from an idea to a deployed instance](QUICK-LAUNCH.md)
+- [Installation](#installation)
 - [Features](#features)
 - [Architecture](#architecture)
 - [Image Cleaner Scripts](#image-cleaner-scripts)
@@ -20,7 +21,10 @@ A `copier`-based template for creating devcontainerized Frappe app projects with
 
 ---
 
-## Quick Start
+## Installation
+
+> For the whole path as shurtcut: New Project, Build, Deploy to a Node > GoLive
+> see **[QUICK-LAUNCH.md](QUICK-LAUNCH.md)**.
 
 ### 1. Install copier
 
@@ -765,6 +769,10 @@ The Docker image used for `bench ops stage run` follows this priority:
 
 **Note:** The `.env.dev` file sets `IQ_IMAGE=iq-dev` for the DevContainer. Other stages typically don't need to set it explicitly - the fallback to `stages.yml` handles it.
 
+The tag follows the same priority. If `IQ_IMAGE_TAG` is not set, the content of `ops/build/VERSION` is used as tag tag.
+This is applied to the image along with `latest`.
+Naming the version keeps a deploy reproducible and makes the running version visible on the node.
+
 ### Templates (committed to Git)
 
 | File | Generates | Purpose |
@@ -800,7 +808,7 @@ echo $DBMS
 | Variable | Location | Description |
 |----------|----------|-------------|
 | `IQ_IMAGE` | stage (optional) | Docker image name. Falls back to `stages.yml` |
-| `IQ_IMAGE_TAG` | stage (optional) | Docker image tag. Falls back to `latest` |
+| `IQ_IMAGE_TAG` | stage (optional) | Docker image tag. Falls back to `ops/build/VERSION` |
 | `IQ_SITE_NAME` | shared | Frappe site name |
 | `DBMS` | stage | Database type (postgres, mariadb, sqlite) |
 | `DB_HOST` | stage | Database host |

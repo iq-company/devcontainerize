@@ -29,7 +29,7 @@ VENV_BIN="$VIRTUAL_ENV/bin"
 # before 1.2.0 ignore env_files silently, and ONE fixed version across all
 # venvs keeps image checksums reproducible. The devcontainer preflight re-runs
 # this on every start, so bumping the pin here upgrades every venv automatically.
-DEPS="click pyyaml"
+DEPS="click pyyaml ruamel.yaml"
 if [[ "${1:-}" == "--build" ]]; then
     DEPS="$DEPS baker-cli==1.2.0"
 fi

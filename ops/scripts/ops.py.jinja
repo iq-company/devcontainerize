@@ -2,7 +2,8 @@
 """
 Standalone ops CLI - Operations commands for builds, stages, and maintenance.
 
-Works without bench/frappe. Only requires: click, pyyaml.
+Works without bench/frappe. Only requires: click, pyyaml (plus ruamel.yaml to
+keep the comments of the yml files this writes back).
 
 Usage (standalone):
     ops update                           # Update from template
@@ -504,6 +505,41 @@ def dockerfile_update(variant: str, targets: tuple, dry_run: bool, diff: bool):
                         save_variant=variant_explicit)
 
 
+def _write_yaml_preserving_comments(path: Path, mutate) -> None:
+    """Apply `mutate` to the document in `path` and write it back.
+
+    stages.yml and build-settings.yml carry their own documentation in
+    comments, and a yaml.dump() round trip drops all of it -- the first
+    command that touches the file leaves the project without the reference it
+    was generated with. ruamel keeps the comments and the layout of
+    everything the mutation did not touch; where it is missing we still
+    write, just plainer. `mutate` may return False to skip the write.
+    """
+    try:
+        from ruamel.yaml import YAML
+    except ImportError:
+        with open(path) as f:
+            data = yaml.safe_load(f) or {}
+        if mutate(data) is False:
+            return
+        with open(path, "w") as f:
+            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+        click.echo(f"   ⚠️  ruamel.yaml is missing, the comments in {path.name} "
+                   "were dropped (pip install ruamel.yaml)")
+        return
+
+    ryaml = YAML()
+    ryaml.preserve_quotes = True
+    # The style the files are generated in: list items indented below their key.
+    ryaml.indent(mapping=2, sequence=4, offset=2)
+    with open(path) as f:
+        data = ryaml.load(f) or {}
+    if mutate(data) is False:
+        return
+    with open(path, "w") as f:
+        ryaml.dump(data, f)
+
+
 def _load_build_settings() -> tuple[dict, Path]:
     """Load build-settings.yml and return (data, path)."""
     app_root = get_app_root()
@@ -535,21 +571,19 @@ def _save_dockerfile_settings(**kwargs):
     if not settings_file.exists():
         return
 
-    with open(settings_file) as f:
-        data = yaml.safe_load(f) or {}
+    changed = []
 
-    if "dockerfile_settings" not in data:
-        data["dockerfile_settings"] = {}
+    def apply(data):
+        settings = data.setdefault("dockerfile_settings", {})
+        for key, value in kwargs.items():
+            if settings.get(key) != value:
+                settings[key] = value
+                changed.append(key)
+        return bool(changed)
 
-    changed = False
-    for key, value in kwargs.items():
-        if data["dockerfile_settings"].get(key) != value:
-            data["dockerfile_settings"][key] = value
-            changed = True
+    _write_yaml_preserving_comments(settings_file, apply)
 
     if changed:
-        with open(settings_file, "w") as f:
-            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
         click.echo(f"   💾 Saved dockerfile settings: {', '.join(f'{k}={v}' for k, v in kwargs.items())}")
 
 
@@ -824,6 +858,22 @@ def get_stage_image_name(config: dict, stage_name: str, image_prefix: str = "") 
     # Image name follows pattern: {prefix}-{target}{suffix}
     # e.g., {{ image_prefix }}-dev, {{ image_prefix }}-release, {{ image_prefix }}-release-alpine, {{ image_prefix }}-release-prod
     return f"{image_prefix}-{target}{suffix}"
+
+
+def get_default_image_tag() -> str:
+    """The tag a locally built image carries besides 'latest': ops/build/VERSION.
+
+    Both the dev and the release target are tagged with it, and it is the
+    better default of the two: 'latest' moves with every build, so a node
+    cannot tell which version it runs and two deploys from different states
+    look identical. IQ_IMAGE_TAG in the env files still wins over this.
+    """
+    version_file = get_app_root() / "ops" / "build" / "VERSION"
+    if version_file.exists():
+        tag = version_file.read_text().strip()
+        if tag:
+            return tag
+    return "latest"
 
 
 def check_image_exists(image_name: str) -> bool:
@@ -1284,7 +1334,7 @@ def stage_run(
             iq_image, iq_tag = parse_image_reference(stage["image"])
         else:
             iq_image = image_name  # From get_stage_image_name()
-            iq_tag = "latest"
+            iq_tag = get_default_image_tag()
         env["IQ_IMAGE"] = iq_image
         env["IQ_IMAGE_TAG"] = iq_tag
 
@@ -1761,10 +1811,10 @@ def stage_add(stage_name: str, extends_stage: Optional[str], target_name: Option
     app_root = get_app_root()
     stages_file = app_root / "ops" / "build" / "stages.yml"
 
-    config["stages"][stage_name] = new_stage
+    def add(data):
+        data.setdefault("stages", {})[stage_name] = new_stage
 
-    with open(stages_file, "w") as f:
-        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+    _write_yaml_preserving_comments(stages_file, add)
 
     click.echo(f"✅ Added stage '{stage_name}'")
 
@@ -1826,14 +1876,13 @@ def stage_rm(stage_name: str, yes: bool, no_delete_env: bool):
     stage = stages[stage_name]
     env_filename = stage.get("env_file", f".env.{stage_name}")
 
-    # Remove stage from config
-    del config["stages"][stage_name]
-
     app_root = get_app_root()
     stages_file = app_root / "ops" / "build" / "stages.yml"
 
-    with open(stages_file, "w") as f:
-        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+    def remove(data):
+        del data["stages"][stage_name]
+
+    _write_yaml_preserving_comments(stages_file, remove)
 
     click.echo(f"✅ Removed stage '{stage_name}'")
 
@@ -1890,20 +1939,14 @@ def _get_stage_image_with_tag(config: dict, stage_name: str) -> str:
     )
 
     if iq_image:
-        return f"{iq_image}:{iq_tag}" if iq_tag else iq_image
+        return f"{iq_image}:{iq_tag or get_default_image_tag()}"
 
     # Fallback to stages.yml
     if "image" in stage:
         return stage["image"]
 
     # Derive from target
-    image_name = get_stage_image_name(config, stage_name)
-
-    # Try to get tag from VERSION file
-    version_file = app_root / "ops" / "build" / "VERSION"
-    tag = version_file.read_text().strip() if version_file.exists() else "latest"
-
-    return f"{image_name}:{tag}"
+    return f"{get_stage_image_name(config, stage_name)}:{get_default_image_tag()}"
 
 
 @ops.command("trivy")
@@ -2154,9 +2197,12 @@ def _check_remote_config(runner, base_cmd: list, env: dict, shipped: set = None)
 @click.option("--rollback", is_flag=True, help="Roll back to the previously tagged images")
 @click.option("--status", is_flag=True, help="Show container status on the node and exit")
 @click.option("--logs", is_flag=True, help="Show recent logs from the node and exit")
+@click.option("--down", is_flag=True, help="Stop and remove the stack on the node")
+@click.option("-v", "--volumes", is_flag=True,
+              help="With --down: delete the volumes too (database and sites are gone)")
 @click.option("--skip-images", is_flag=True, help="Do not transfer images (they are already there)")
 def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
-           status: bool, logs: bool, skip_images: bool):
+           status: bool, logs: bool, down: bool, volumes: bool, skip_images: bool):
     """Deploy a stage to the node configured in ops/build/stages.yml.
 
     The client does the thinking, the node only runs containers: compose files
@@ -2170,7 +2216,11 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
         ops deploy prod --init --env    # first deploy
         ops deploy prod                 # update: migrate, switch, rollback on failure
         ops deploy prod --rollback
+        ops deploy prod --down          # remove the stack, keep the data
     """
+    if volumes and not down:
+        raise click.UsageError("--volumes only works together with --down")
+
     remote_mod = _import_sibling_module("ops_remote")
     _update_mod = _import_sibling_module("ops_update")
 
@@ -2231,6 +2281,32 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
             raise click.ClickException(f"Nothing deployed yet at {dep['path']}")
         sub = ["ps"] if status else ["logs", "--tail", "100"]
         sys.exit(runner.run(base_cmd + sub).returncode)
+
+    # ── Teardown ────────────────────────────────────────────────────
+    if down:
+        if not runner.path_exists(dep["compose_dir"]):
+            raise click.ClickException(f"Nothing deployed yet at {dep['path']}")
+        # A service behind an inactive profile is neither known to compose nor
+        # an orphan, so 'down' walks past it and the network stays in use.
+        # '*' enables every profile the files define, which is what a teardown
+        # wants; --remove-orphans then takes the rest.
+        down_env = {"COMPOSE_PROFILES": "*", "STAGE_ENV_FILE": env_file_name}
+        sub = ["down", "--remove-orphans"]
+        if volumes:
+            if not click.confirm(
+                f"⚠️  This deletes the volumes of '{stage_name}' on {dep['host']} "
+                "-- database, sites and everything uploaded. Continue?",
+                default=False,
+            ):
+                click.echo("Aborted.")
+                return
+            sub.append("--volumes")
+        click.echo(f"🧹 Removing the stack on {dep['host']}")
+        result = runner.run(base_cmd + sub, env=down_env)
+        if result.returncode == 0 and not volumes:
+            click.echo(f"   The volumes are still there; 'ops deploy {stage_name}' "
+                       "brings the stack back with its data.")
+        sys.exit(result.returncode)
 
     # ── Directories ─────────────────────────────────────────────────
     if not runner.path_exists(dep["path"]):
@@ -2295,8 +2371,8 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
         if has_registry:
             iq_image, iq_tag = parse_image_reference(stage["image"])
         else:
-            iq_image, iq_tag = image_name, (iq_tag or "latest")
-    iq_tag = iq_tag or "latest"
+            iq_image, iq_tag = image_name, (iq_tag or get_default_image_tag())
+    iq_tag = iq_tag or get_default_image_tag()
 
     proxy_image = env_lookup("IQ_PROXY_IMAGE") or f"{get_image_prefix()}-proxy"
     proxy_tag = env_lookup("IQ_PROXY_IMAGE_TAG") or "latest"

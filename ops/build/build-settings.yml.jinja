@@ -135,7 +135,11 @@ targets:
       - ops/scripts/runtime/manage_app.py
       - ops/scripts/runtime/wait_for_services.sh
       - ops/build/VERSION
-    image: {{ image_prefix }}-dev
+    # A stage that overrides the app list builds its own image, and 'ops stage build' exports its
+    # image_suffix for exactly this.
+    # base and builder stay without unsuffixed: they do not depend on the apps and are referenced by
+    # checksum.
+    image: {{ image_prefix }}-dev${env("IMAGE_SUFFIX","")}
     # First tag = existence check: `ops build -t dev` rebuilds exactly when
     # hash_files, build args or a dependency image changed. The app code itself
     # is not hashed - the devcontainer bind-mounts the live checkout anyway.
@@ -166,7 +170,7 @@ targets:
       - ops/build/resources/release-cleaner.sh
       - ops/build/resources/release-cleaner-custom.sh
       - ops/build/resources/call_root_iq_release_dist.py
-    image: {{ image_prefix }}-release
+    image: {{ image_prefix }}-release${env("IMAGE_SUFFIX","")}
     # Note: Only VERSION determines rebuild check (first tag is used for existence check).
     # Changes to deps (base, dev) don't trigger rebuild - use --force or bump VERSION.
     tags:
@@ -174,7 +178,7 @@ targets:
       - latest
     build_args:
       BASE_IMAGE_SOURCE: {{ image_prefix }}-base:${depChecksum8("base")}
-      DEV_IMAGE_SOURCE: {{ image_prefix }}-dev:${readFile("ops/build/VERSION")}
+      DEV_IMAGE_SOURCE: {{ image_prefix }}-dev${env("IMAGE_SUFFIX","")}:${readFile("ops/build/VERSION")}
 
 # Bundles for convenient multi-target builds
 bundles:

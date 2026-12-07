@@ -165,6 +165,7 @@ _exclude:
   - tests/
   - demo/
   - README.md
+  - QUICK-LAUNCH.md
   - LICENSE
   - AGENT.md
   - copier.yaml
