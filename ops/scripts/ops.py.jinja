@@ -30,6 +30,7 @@ Usage (via bench, extends with frappe-dependent commands):
 
 import importlib
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -2349,17 +2350,32 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
             if build.returncode != 0:
                 raise click.ClickException(f"Building {proxy_ref} failed")
 
+        # What the node received last time. Comparing image IDs directly does
+        # not work: 'docker save | docker load' rewrites the image config, so
+        # the same image carries a different ID on the machines and every
+        # deploy would push the whole image again.
+        sent_path = f"{dep['path']}/.sent-images.json"
+        sent = {}
+        if runner.path_exists(sent_path):
+            try:
+                sent = json.loads(runner.read_file(sent_path)) or {}
+            except (ValueError, OSError):
+                sent = {}
+
         click.echo("   transferring images")
         for ref in (f"{iq_image}:{iq_tag}", proxy_ref):
             local_id = remote_mod.local_image_id(ref)
             if not local_id:
                 click.echo(f"   {ref} not built locally, skipping")
                 continue
-            if local_id == runner.image_id(ref):
+            if sent.get(ref) == local_id and runner.image_id(ref):
                 click.echo(f"   {ref} already current on the node")
                 continue
             if not runner.send_image(ref, echo=click.echo):
                 raise click.ClickException(f"Transfer of {ref} failed")
+            sent[ref] = local_id
+
+        runner.write_file(sent_path, json.dumps(sent, indent=1) + "\n")
 
     # ── Start or update ─────────────────────────────────────────────
     running = runner.run(base_cmd + ["ps", "-q"], capture=True, env=env)
