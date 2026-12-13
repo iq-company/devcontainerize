@@ -45,9 +45,8 @@ ACCOUNT_EMAILS = [
 ]
 
 # A German site, which is what the setup wizard would have asked for -- a site created with
-# ``bench new-site`` never runs it. Values are written as the System Settings fields store them:
-# Selects and Checks as strings, Links by the name of the record frappe installs for them. They are
-# saved together through the document, so its validation sees them as one consistent set.
+# ``bench new-site`` never runs it. Selects take their option as a string, Links the name of the
+# record frappe installs for them.
 SYSTEM_SETTINGS = {
 	"country": "Germany",
 	"language": "en",
@@ -63,8 +62,8 @@ SYSTEM_SETTINGS = {
 	"float_precision": "2",
 	"currency_precision": "2",
 	"currency": "EUR",
-	"enable_telemetry": "0",
-	"enable_mcp": "0",
+	"enable_telemetry": 0,
+	"enable_mcp": 0,
 }
 
 
@@ -187,14 +186,12 @@ def set_default_app() -> None:
 def set_system_settings() -> None:
 	"""Write ``SYSTEM_SETTINGS`` in one save of the document.
 
-	The fields depend on each other in validation (a fresh site has some mandatory ones still
-	empty), so they go in together. The save also runs ``on_update``, which mirrors them into
-	the Defaults table that ``sys_defaults`` is read from.
+	All at once, because the language, the time zone and the three formats are mandatory and a
+	save is only valid with every one of them. Through the document rather than field by field,
+	so ``SystemSettings.on_update`` runs: it mirrors the fields into Defaults, sets the default
+	language and clears the settings cache.
 	"""
 	frappe.set_value("System Settings", "System Settings", SYSTEM_SETTINGS)
-
-	# Also run on its own (``bench execute``) for a site that exists already.
-	frappe.clear_cache()
 
 
 def disable_email_link_login() -> None:

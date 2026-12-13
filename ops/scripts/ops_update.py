@@ -32,6 +32,11 @@ except ImportError:
     frappe = None
 
 
+def _short_id(image_id: str) -> str:
+    """'sha256:69fc7d38a772...' and '69fc7d38a772' as the same 12 characters."""
+    return image_id.split(":", 1)[-1][:12]
+
+
 # =============================================================================
 # Data Classes
 # =============================================================================
@@ -64,6 +69,9 @@ class UpdateContext:
     # still has something to go back to. Locally a rebuild is one command away,
     # so there the images are dropped after a successful update as before.
     keep_rollback_images: bool = False
+    # With keep_rollback_images: how many versions before the rollback image
+    # stay on the node as well (stages.yml: deploy.keep_old_versions).
+    keep_old_versions: int = 0
 
     # Env files
     shared_env_file: Path = None
@@ -655,34 +663,93 @@ class CleanupRollbackImagesStep(UpdateStep):
         return True
 
     def _prune_older(self) -> bool:
-        """Keep the images this update just tagged, drop the ones before them.
+        """Keep what runs, the rollback images and `keep_old_versions` before them.
 
         A deploy target has no checkout to rebuild an old version from, so the
         previous images have to stay for 'ops deploy --rollback' to mean
-        anything. Keeping exactly one generation bounds the disk cost.
+        anything. Older ones only cost disk -- several GB per version -- so they
+        go unless stages.yml asks for some (deploy.keep_old_versions), whatever
+        tag they carry: a version tag like ':0.0.1' kept them alive before.
+
+        Per repository of this stack's images, newest first by creation date.
+        Leftover 'pre-update-*' tags on images that stay are removed as long as
+        the image keeps another tag, since its last tag going would delete it.
         """
-        self.log(f"Keeping rollback images: {self.ctx.rollback_tag}")
-
-        keep = {info["rollback_ref"] for info in self.ctx.tagged_images.values()}
-        repos = {ref.rsplit(":", 1)[0] for ref in keep}
-
-        result = self.ctx.run(
-            ["docker", "images", "--format", "{{.Repository}}:{{.Tag}}"], capture=True
+        older = self.ctx.keep_old_versions
+        self.log(
+            f"Keeping rollback images: {self.ctx.rollback_tag}"
+            + (f" and {older} older version(s)" if older else "")
         )
-        if result.returncode != 0:
-            return True
+
+        keep_refs = {info["rollback_ref"] for info in self.ctx.tagged_images.values()}
+        keep_ids = {_short_id(info["image_id"]) for info in self.ctx.tagged_images.values()}
+        keep_ids |= self._running_image_ids()
+        repos = sorted({ref.rsplit(":", 1)[0] for ref in keep_refs})
 
         removed = 0
-        for ref in (result.stdout or "").split():
-            repo, _, tag = ref.rpartition(":")
-            if repo not in repos or not tag.startswith("pre-update-") or ref in keep:
-                continue
-            if self.ctx.run(["docker", "rmi", ref], capture=True).returncode == 0:
-                self.log(f"  Removed older: {ref}")
-                removed += 1
+        for repo in repos:
+            refs_by_id = self._refs_by_id(repo)
 
-        self.log(f"Removed {removed} older rollback images", "success")
+            candidates = [image_id for image_id in refs_by_id if image_id not in keep_ids]
+            candidates.sort(key=self._created, reverse=True)
+            kept_older = set(candidates[:older])
+
+            for image_id, refs in refs_by_id.items():
+                if image_id in keep_ids or image_id in kept_older:
+                    stale = [
+                        ref for ref in refs
+                        if ref.rpartition(":")[2].startswith("pre-update-") and ref not in keep_refs
+                    ]
+                    drop = stale if len(stale) < len(refs) else []
+                else:
+                    drop = refs
+
+                for ref in drop:
+                    if self.ctx.run(["docker", "rmi", ref], capture=True).returncode == 0:
+                        self.log(f"  Removed: {ref}")
+                        removed += 1
+                    else:
+                        self.log(f"  Could not remove {ref} (still in use?)", "warning")
+
+        self.log(f"Removed {removed} older image tags", "success")
         return True
+
+    def _running_image_ids(self) -> set:
+        """Short IDs of the images this stack's containers run."""
+        result = self.ctx.run(self.ctx.base_cmd + ["ps", "-q"], capture=True)
+        ids = set()
+        for container_id in (result.stdout or "").split():
+            inspect = self.ctx.run(
+                ["docker", "inspect", container_id, "--format", "{{.Image}}"], capture=True
+            )
+            if inspect.returncode == 0 and inspect.stdout.strip():
+                ids.add(_short_id(inspect.stdout.strip()))
+        return ids
+
+    def _refs_by_id(self, repo: str) -> dict:
+        """Every tag of a repository, grouped by image. Untagged ones by their ID."""
+        result = self.ctx.run(
+            ["docker", "images", repo, "--format", "{{.ID}} {{.Tag}}"], capture=True
+        )
+        refs_by_id = {}
+        if result.returncode != 0:
+            return refs_by_id
+        for line in (result.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) != 2:
+                continue
+            image_id, tag = _short_id(parts[0]), parts[1]
+            refs_by_id.setdefault(image_id, []).append(
+                image_id if tag == "<none>" else f"{repo}:{tag}"
+            )
+        return refs_by_id
+
+    def _created(self, image_id: str) -> str:
+        """Creation time in RFC 3339, which sorts as text."""
+        result = self.ctx.run(
+            ["docker", "image", "inspect", image_id, "--format", "{{.Created}}"], capture=True
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
 
 
 # =============================================================================

@@ -2117,11 +2117,17 @@ def _deploy_config(config: dict, stage_name: str) -> dict | None:
         raise click.ClickException(
             f"deploy.images must be 'ssh' or 'registry', not '{images}'"
         )
+    keep_old_versions = deploy.get("keep_old_versions", 0)
+    if not isinstance(keep_old_versions, int) or keep_old_versions < 0:
+        raise click.ClickException(
+            f"deploy.keep_old_versions must be a whole number >= 0, not '{keep_old_versions}'"
+        )
 
     return {
         "host": deploy["host"],
         "path": path,
         "images": images,
+        "keep_old_versions": keep_old_versions,
         "compose_dir": f"{path}/compose",
         "env_dir": f"{path}/env",
     }
@@ -2500,8 +2506,9 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
         runner=runner,
     )
     # The node has no checkout to rebuild an old image from, so it keeps the
-    # previous generation for '--rollback'.
+    # previous generation for '--rollback', and as many before it as configured.
     ctx.keep_rollback_images = True
+    ctx.keep_old_versions = dep["keep_old_versions"]
     orchestrator = _update_mod.UpdateOrchestrator(ctx)
 
     if rollback:

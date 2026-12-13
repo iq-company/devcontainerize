@@ -134,6 +134,7 @@ apps:
 #     host: iq@deploy-frappe-1.iq   # REQUIRED. Anything ssh understands.
 #     path: /var/docker-data/apps/{{ app_name }}   # default, rarely needs changing
 #     images: ssh                   # ssh (default) | registry
+#     keep_old_versions: 0          # default; see below
 #
 #   images: ssh        `docker save | zstd | ssh | docker load`.
 #                      No registry needed. It's just pushed from the client
@@ -141,6 +142,11 @@ apps:
 #   images: registry   The node pulls by itself.
 #                      Requires `image:` pointing at a registry it can reach, 
 #                      plus a one-time `docker login` there.
+#
+#   keep_old_versions  Versions kept on the node besides the running one and
+#                      the rollback image. Older ones are removed after a
+#                      successful deploy, whatever tag they carry; each costs
+#                      several GB.
 #
 # The node only holds compose/, env/ and the state file.
 # Env files are uploaded with `--env`.
@@ -214,3 +220,4 @@ stages:
 #    deploy:
 #      host: iq@deploy-frappe-1.iq
 #      images: ssh
+#      keep_old_versions: 0
