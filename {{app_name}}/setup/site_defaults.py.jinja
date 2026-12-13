@@ -1,9 +1,13 @@
 """Settings that belong to Frappe but describe a {{ app_name }} site.
 
-The favicon, the brand name and logo, the account mails, where a login lands, which day a week
-starts on, which time zone the server keeps and whether email-link login is offered are all
+The favicon, the brand name and logo, the account mails, where a login lands, the regional
+settings (country, time zone, formats, currency) and whether email-link login is offered are all
 framework settings whose defaults are written for a multi-app site.  On a site that runs this one
 app they are overridden once and then left alone.
+
+The regional settings are ``SYSTEM_SETTINGS``; to apply only those to an existing site:
+
+    bench --site <site> execute {{ app_name }}.setup.site_defaults.set_system_settings
 
 Each setting is applied exactly once and recorded with a marker in the Defaults table.  A user
 who later changes a setting in System Settings keeps their choice — the marker prevents a
@@ -40,13 +44,28 @@ ACCOUNT_EMAILS = [
 	},
 ]
 
-# Monday.  The framework ships Sunday; ``Monday`` is the ISO/EU default.
-FIRST_DAY_OF_THE_WEEK = "Monday"
-
-# Without one the framework falls back to Asia/Kolkata (``get_system_timezone``): the server's
-# "now" and "today" drift away from the browser's, and the desk shifts every Datetime by the
-# difference for a user whose own time zone is set.
-TIME_ZONE = "{{ time_zone }}"
+# A German site, which is what the setup wizard would have asked for -- a site created with
+# ``bench new-site`` never runs it. Values are written as the System Settings fields store them:
+# Selects and Checks as strings, Links by the name of the record frappe installs for them. They are
+# saved together through the document, so its validation sees them as one consistent set.
+SYSTEM_SETTINGS = {
+	"country": "Germany",
+	"language": "en",
+	# Without one the framework falls back to Asia/Kolkata (``get_system_timezone``): the
+	# server's "now" and "today" drift away from the browser's, and the desk shifts every
+	# Datetime by the difference for a user whose own time zone is set.
+	"time_zone": "{{ time_zone }}",
+	# The framework ships Sunday; Monday is the ISO/EU default.
+	"first_day_of_the_week": "Monday",
+	"date_format": "dd.mm.yyyy",
+	"time_format": "HH:mm:ss",
+	"number_format": "#.###,##",
+	"float_precision": "2",
+	"currency_precision": "2",
+	"currency": "EUR",
+	"enable_telemetry": "0",
+	"enable_mcp": "0",
+}
 
 
 def apply_site_defaults() -> None:
@@ -57,8 +76,7 @@ def apply_site_defaults() -> None:
 		once("app_logo", set_app_logo),
 		once("account_emails", set_account_emails),
 		once("default_app", set_default_app),
-		once("first_day_of_the_week", set_first_day_of_the_week),
-		once("time_zone", set_time_zone),
+		once("system_settings", set_system_settings),
 		once("login_with_email_link", disable_email_link_login),
 	]
 
@@ -166,12 +184,17 @@ def set_default_app() -> None:
 	set_system_setting("default_app", "{{ app_name }}")
 
 
-def set_first_day_of_the_week() -> None:
-	set_system_setting("first_day_of_the_week", FIRST_DAY_OF_THE_WEEK)
+def set_system_settings() -> None:
+	"""Write ``SYSTEM_SETTINGS`` in one save of the document.
 
+	The fields depend on each other in validation (a fresh site has some mandatory ones still
+	empty), so they go in together. The save also runs ``on_update``, which mirrors them into
+	the Defaults table that ``sys_defaults`` is read from.
+	"""
+	frappe.set_value("System Settings", "System Settings", SYSTEM_SETTINGS)
 
-def set_time_zone() -> None:
-	set_system_setting("time_zone", TIME_ZONE)
+	# Also run on its own (``bench execute``) for a site that exists already.
+	frappe.clear_cache()
 
 
 def disable_email_link_login() -> None:

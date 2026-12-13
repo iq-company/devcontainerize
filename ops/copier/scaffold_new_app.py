@@ -201,7 +201,7 @@ def desk_hooks(app_name: str) -> str:
     """Hooks for site defaults, navigation trimming and desk JS — always enabled."""
     return (
         f'\n'
-        f'# Site defaults: favicon, brand, account mails, default app, first day of week, time zone, email link login.\n'
+        f'# Site defaults: favicon, brand, account mails, default app, regional settings, email link login.\n'
         f'# Applied once on first migrate; see {app_name}.setup.site_defaults.\n'
         f'after_migrate = ["{app_name}.setup.site_defaults.apply_site_defaults"]\n'
         f'\n'

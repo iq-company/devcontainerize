@@ -71,9 +71,14 @@ services:
     <<: *backend_defaults
     command: node /home/{{ image_user }}/bench/apps/frappe/socketio.js
 
+  # SQLite takes one writer at a time, and two workers starting the scheduler's jobs in the
+  # same second fail each other's writes with "database is locked". Set QUEUE_SHORT_REPLICAS=0
+  # for a SQLite stage: queue-long listens on every queue and carries the work alone.
   queue-short:
     <<: *backend_defaults
     command: bench worker --queue short,default
+    deploy:
+      replicas: ${QUEUE_SHORT_REPLICAS:-1}
 
   queue-long:
     <<: *backend_defaults
