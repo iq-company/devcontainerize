@@ -80,6 +80,7 @@ class UpdateContext:
     # Env files already read, so a remote lookup costs one round trip per file
     # instead of one per key.
     _env_file_cache: dict = field(default_factory=dict)
+    _update_sites: Optional[list] = None
 
     def add_error(self, step: str, message: str):
         """Add an error to the context."""
@@ -95,7 +96,11 @@ class UpdateContext:
         )
 
     def env_value(self, key: str) -> str:
-        """Look up a setting like Compose does: process env, then stage env file, then shared."""
+        """Look up a setting like Compose does: process env, then stage env file, then shared.
+
+        A key the stage file sets to an empty value stays empty, as in the
+        container: "IQ_SITE_NAME=" there switches the shared default off.
+        """
         if self.env.get(key):
             return self.env[key]
         for path in (self.stage_env_file, self.shared_env_file):
@@ -103,15 +108,57 @@ class UpdateContext:
                 continue
             if path not in self._env_file_cache:
                 self._env_file_cache[path] = _parse_env(self.runner.read_file(path))
-            value = self._env_file_cache[path].get(key)
-            if value:
-                return value
+            if key in self._env_file_cache[path]:
+                return self._env_file_cache[path][key]
         return ""
 
     def run_bench(self, site_name: str, *args: str):
         """Run a bench command for the site inside the stage's backend container."""
         cmd = self.base_cmd + ["exec", "-T", "backend", "bench", "--site", site_name, *args]
         return self.run(cmd, capture=True)
+
+    def update_sites(self) -> list[str]:
+        """Sites that maintenance, backup and cache clearing work on.
+
+        IQ_UPDATE_SITES selects them: empty means IQ_SITE_NAME alone, "all"
+        every site in the sites volume, otherwise a comma-separated list.
+        init_site.sh reads the same variable for the migration.
+        """
+        if self._update_sites is not None:
+            return self._update_sites
+
+        primary = self.env_value("IQ_SITE_NAME")
+        spec = self.env_value("IQ_UPDATE_SITES").strip()
+        fallback = [primary] if primary else []
+
+        if not spec:
+            self._update_sites = fallback
+            return fallback
+
+        if spec == "all":
+            sites = self._list_sites()
+            if sites is None:
+                # Not cached: the backend may be up by the time the next step asks.
+                click.echo("⚠️  Could not list the sites (backend not running?), "
+                           f"using IQ_SITE_NAME only: {primary or '(none)'}")
+                return fallback
+        else:
+            # init_site.sh always handles IQ_SITE_NAME, so a list never drops it
+            sites = fallback + [s.strip() for s in spec.split(",") if s.strip()]
+
+        ordered = ([primary] if primary in sites else []) + sorted(set(sites) - {primary})
+        self._update_sites = ordered
+        return ordered
+
+    def _list_sites(self) -> Optional[list]:
+        """Site directories in the backend's sites volume, None if it cannot be read."""
+        script = ('cd "$HOME/bench/sites" && for f in */site_config.json; do '
+                  '[ -f "$f" ] && echo "${f%/site_config.json}"; done; true')
+        result = self.run(self.base_cmd + ["exec", "-T", "backend", "sh", "-c", script],
+                          capture=True)
+        if result.returncode != 0:
+            return None
+        return [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
 
 
 def _parse_env(text: str) -> dict:
@@ -214,21 +261,22 @@ class MaintenanceModeStep(UpdateStep):
         self.log(f"{'Enabling' if self.enable else 'Disabling'} maintenance mode...")
 
         try:
-            # Use bench command to set maintenance mode
-            site_name = self.ctx.env_value("IQ_SITE_NAME")
-            if not site_name:
-                self.log("No IQ_SITE_NAME set, skipping maintenance mode", "warning")
+            sites = self.ctx.update_sites()
+            if not sites:
+                self.log("No site to update (IQ_SITE_NAME and IQ_UPDATE_SITES empty), skipping maintenance mode", "warning")
                 return True
 
-            result = self.ctx.run_bench(
-                site_name, "set-maintenance-mode", "on" if self.enable else "off"
-            )
+            for site_name in sites:
+                result = self.ctx.run_bench(
+                    site_name, "set-maintenance-mode", "on" if self.enable else "off"
+                )
 
-            if result.returncode != 0:
-                self.log(f"Failed to {action} maintenance mode: {result.stderr}", "warning")
-                # Non-critical, continue
-            else:
-                self.log(f"Maintenance mode {action}d", "success")
+                if result.returncode != 0:
+                    # Non-critical, continue
+                    self.log(f"{site_name}: failed to {action} maintenance mode: "
+                             f"{result.stderr}", "warning")
+                else:
+                    self.log(f"{site_name}: maintenance mode {action}d", "success")
 
             return True
 
@@ -280,22 +328,23 @@ class BackupStep(UpdateStep):
         self.log("Creating backup...")
 
         try:
-            site_name = self.ctx.env_value("IQ_SITE_NAME")
-            if not site_name:
-                self.log("No IQ_SITE_NAME set, skipping backup", "warning")
-                return True
             if not self.ctx.was_running:
                 self.log("Stack is not running, skipping backup", "warning")
                 return True
+            sites = self.ctx.update_sites()
+            if not sites:
+                self.log("No site to update (IQ_SITE_NAME and IQ_UPDATE_SITES empty), skipping backup", "warning")
+                return True
 
-            result = self.ctx.run_bench(site_name, "backup", "--with-files")
+            for site_name in sites:
+                result = self.ctx.run_bench(site_name, "backup", "--with-files")
 
-            if result.returncode != 0:
-                self.log(f"Backup failed: {result.stderr}", "error")
-                self.ctx.add_error(self.name, result.stderr)
-                return False
+                if result.returncode != 0:
+                    self.log(f"{site_name}: backup failed: {result.stderr}", "error")
+                    self.ctx.add_error(self.name, f"{site_name}: {result.stderr}")
+                    return False
 
-            self.log("Backup created successfully", "success")
+                self.log(f"{site_name}: backup created", "success")
             return True
 
         except Exception as e:
@@ -412,6 +461,9 @@ class MigrateStep(UpdateStep):
     def execute(self) -> bool:
         self.log("Running init service (migrations)...")
         self.log("  Old services continue running during migration", "info")
+        if self.ctx.env_value("INIT_MODE") == "wait":
+            self.log("  INIT_MODE=wait: the init service only waits, no site is migrated",
+                     "warning")
 
         result = self.ctx.run(self.ctx.base_cmd + ["up", "init", "--wait", "--no-deps"])
 
@@ -460,18 +512,19 @@ class ClearCacheStep(UpdateStep):
         self.log("Clearing caches...")
 
         try:
-            site_name = self.ctx.env_value("IQ_SITE_NAME")
-            if not site_name:
-                self.log("No IQ_SITE_NAME set, skipping cache clear", "warning")
+            sites = self.ctx.update_sites()
+            if not sites:
+                self.log("No site to update (IQ_SITE_NAME and IQ_UPDATE_SITES empty), skipping cache clear", "warning")
                 return True
 
-            result = self.ctx.run_bench(site_name, "clear-cache")
+            for site_name in sites:
+                result = self.ctx.run_bench(site_name, "clear-cache")
 
-            if result.returncode != 0:
-                self.log(f"Cache clear failed: {result.stderr}", "warning")
-                # Non-critical
-            else:
-                self.log("Cache cleared", "success")
+                if result.returncode != 0:
+                    # Non-critical
+                    self.log(f"{site_name}: cache clear failed: {result.stderr}", "warning")
+                else:
+                    self.log(f"{site_name}: cache cleared", "success")
 
             return True
 

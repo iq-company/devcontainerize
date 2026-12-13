@@ -44,6 +44,17 @@
 
 	root * /home/{{ image_user }}/bench/sites
 
+	# --- Site selection ---
+	# An outer proxy picks the site per domain by sending X-Frappe-Site-Name;
+	# without it, FRAPPE_SITE_NAME applies. The value also becomes a path below
+	# sites/, hence the strict pattern. The outer proxy has to set the header
+	# for every domain: a header sent by the client would otherwise pass
+	# through and select any site in this container.
+	map {http.request.header.X-Frappe-Site-Name} {frappe_site} {
+		~^([a-z0-9_][a-z0-9._-]*)$ "${1}"
+		default {$FRAPPE_SITE_NAME:localhost}
+	}
+
 	# --- Security headers ---
 	# The "?" prefix sets the header only when the backend did not already
 	# send one, so an app that sets its own CSP is not overwritten.
@@ -69,7 +80,7 @@
 	handle @hashed {
 		cache
 		reverse_proxy {$BACKEND:backend:8000} {
-			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+			header_up X-Frappe-Site-Name {frappe_site}
 			header_down Cache-Control "public, max-age=31536000, immutable"
 			import asset_errors_no_store
 		}
@@ -84,7 +95,7 @@
 	handle @assets {
 		cache
 		reverse_proxy {$BACKEND:backend:8000} {
-			header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+			header_up X-Frappe-Site-Name {frappe_site}
 			header_down Cache-Control "public, max-age=0, s-maxage={$ASSETS_PROXY_MAX_AGE:300}"
 			import asset_errors_no_store
 		}
@@ -98,7 +109,7 @@
 	@socketio path /socket.io/*
 	handle @socketio {
 		reverse_proxy {$SOCKETIO:websocket:9000} {
-			header_up X-Frappe-Site-Name  {$FRAPPE_SITE_NAME:localhost}
+			header_up X-Frappe-Site-Name  {frappe_site}
 			header_up Host                {$SOCKETIO_HOST:localhost}
 			header_up Origin              {$SOCKETIO_ORIGIN:http://localhost}
 		}
@@ -106,15 +117,15 @@
 
 	# --- 5. Try site public files, fall back to the backend ---
 	handle {
-		@sitefiles file /{$FRAPPE_SITE_NAME:localhost}/public{path}
+		@sitefiles file /{frappe_site}/public{path}
 		handle @sitefiles {
-			rewrite * /{$FRAPPE_SITE_NAME:localhost}/public{path}
+			rewrite * /{frappe_site}/public{path}
 			file_server
 		}
 
 		handle {
 			reverse_proxy {$BACKEND:backend:8000} {
-				header_up X-Frappe-Site-Name {$FRAPPE_SITE_NAME:localhost}
+				header_up X-Frappe-Site-Name {frappe_site}
 				# Frappe only answers private files with X-Accel-Redirect when the request carries this header.
 				header_up X-Use-X-Accel-Redirect True
 				transport http {
@@ -125,7 +136,7 @@
 				# /protected/private/files/<name>. Serving it here keeps the download from occupying a backend worker.
 				@accel header X-Accel-Redirect *
 				handle_response @accel {
-					root * /home/{{ image_user }}/bench/sites/{$FRAPPE_SITE_NAME:localhost}
+					root * /home/{{ image_user }}/bench/sites/{frappe_site}
 					rewrite * {rp.header.X-Accel-Redirect}
 					uri strip_prefix /protected
 					method * GET

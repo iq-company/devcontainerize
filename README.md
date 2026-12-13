@@ -379,6 +379,7 @@ ops stage ls                    # List all defined stages
 ops stage show <name>           # Show stage configuration
 ops stage run <name>            # Start environment for stage
 ops stage run <name> --update   # Controlled update with rollback
+ops stage run <name> --update --sites all  # Update every site in the sites volume
 ops stage stop <name>           # Stop environment for stage
 ops stage clean <name>          # Clean up stage containers
 ops stage build <name>          # Build images for stage
@@ -809,7 +810,8 @@ echo $DBMS
 |----------|----------|-------------|
 | `IQ_IMAGE` | stage (optional) | Docker image name. Falls back to `stages.yml` |
 | `IQ_IMAGE_TAG` | stage (optional) | Docker image tag. Falls back to `ops/build/VERSION` |
-| `IQ_SITE_NAME` | shared | Frappe site name |
+| `IQ_SITE_NAME` | shared | Frappe site name; empty in a stage file: the init service creates no site |
+| `IQ_UPDATE_SITES` | stage (optional) | Sites an update migrates, backs up etc.: empty = `IQ_SITE_NAME`, `all`, or `a,b`. Override: `--sites` |
 | `DBMS` | stage | Database type (postgres, mariadb, sqlite) |
 | `DB_HOST` | stage | Database host |
 | `DB_PORT` | stage | Database port |

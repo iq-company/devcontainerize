@@ -12,6 +12,7 @@ x-backend-defaults: &backend_defaults
   image: ${IQ_IMAGE:-{{ image_prefix }}-release}:${IQ_IMAGE_TAG:-latest}
   profiles:
     - stack
+  restart: unless-stopped
   volumes:
     - sites:/home/{{ image_user }}/bench/sites
   env_file:
@@ -24,8 +25,16 @@ x-backend-defaults: &backend_defaults
 services:
   backend:
     <<: *backend_defaults
-    # Use image default CMD to run gunicorn with: /srv/gunicorn.conf.py
-    # Tune with envs: GUNICORN_WORKERS, GUNICORN_THREADS, GUNICORN_TIMEOUT
+    # Gunicorn with /srv/gunicorn.conf.py, tune with GUNICORN_WORKERS,
+    # GUNICORN_THREADS, GUNICORN_TIMEOUT.
+    # application_with_statics, not the image CMD's plain application: only it
+    # serves /assets, and the proxy fetches (and caches) /assets from here.
+    command:
+      - gunicorn
+      - -c
+      - /srv/gunicorn.conf.py
+      - --chdir=/home/{{ image_user }}/bench/sites
+      - frappe.app:application_with_statics()
 
   frontend:
     # Caddy with cache-handler, Caddyfile and entrypoint baked in. Built when the
@@ -35,6 +44,7 @@ services:
       context: ../../ops/build/resources/caddy
     profiles:
       - stack
+    restart: unless-stopped
     volumes:
       # Public site files, and private files handed over via X-Accel-Redirect
       - sites:/home/{{ image_user }}/bench/sites:ro

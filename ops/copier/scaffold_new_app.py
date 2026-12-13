@@ -98,11 +98,110 @@ def ensure_dock(app_dir: Path, app_name: str, project_name: str) -> None:
     print(f"[scaffold] Created dock {dock_dir.relative_to(app_dir.parent)}/{app_name}.json")
 
 
+GLYPHS_5X7 = {
+    "A": "01110 10001 10001 11111 10001 10001 10001",
+    "B": "11110 10001 10001 11110 10001 10001 11110",
+    "C": "01110 10001 10000 10000 10000 10001 01110",
+    "D": "11100 10010 10001 10001 10001 10010 11100",
+    "E": "11111 10000 10000 11110 10000 10000 11111",
+    "F": "11111 10000 10000 11110 10000 10000 10000",
+    "G": "01110 10001 10000 10111 10001 10001 01111",
+    "H": "10001 10001 10001 11111 10001 10001 10001",
+    "I": "01110 00100 00100 00100 00100 00100 01110",
+    "J": "00111 00010 00010 00010 00010 10010 01100",
+    "K": "10001 10010 10100 11000 10100 10010 10001",
+    "L": "10000 10000 10000 10000 10000 10000 11111",
+    "M": "10001 11011 10101 10101 10001 10001 10001",
+    "N": "10001 10001 11001 10101 10011 10001 10001",
+    "O": "01110 10001 10001 10001 10001 10001 01110",
+    "P": "11110 10001 10001 11110 10000 10000 10000",
+    "Q": "01110 10001 10001 10001 10101 10010 01101",
+    "R": "11110 10001 10001 11110 10100 10010 10001",
+    "S": "01111 10000 10000 01110 00001 00001 11110",
+    "T": "11111 00100 00100 00100 00100 00100 00100",
+    "U": "10001 10001 10001 10001 10001 10001 01110",
+    "V": "10001 10001 10001 10001 10001 01010 00100",
+    "W": "10001 10001 10001 10101 10101 10101 01010",
+    "X": "10001 10001 01010 00100 01010 10001 10001",
+    "Y": "10001 10001 10001 01010 00100 00100 00100",
+    "Z": "11111 00001 00010 00100 01000 10000 11111",
+    "0": "01110 10001 10011 10101 11001 10001 01110",
+    "1": "00100 01100 00100 00100 00100 00100 01110",
+    "2": "01110 10001 00001 00010 00100 01000 11111",
+    "3": "11111 00010 00100 00010 00001 10001 01110",
+    "4": "00010 00110 01010 10010 11111 00010 00010",
+    "5": "11111 10000 11110 00001 00001 10001 01110",
+    "6": "00110 01000 10000 11110 10001 10001 01110",
+    "7": "11111 00001 00010 00100 01000 01000 01000",
+    "8": "01110 10001 10001 01110 10001 10001 01110",
+    "9": "01110 10001 10001 01111 00001 00010 01100",
+}
+
+
+def logo_initial(project_name: str, app_name: str) -> str:
+    return (project_name.strip()[:1] or app_name[:1]).upper()
+
+
+def logo_png(initial: str, size: int = 128) -> bytes:
+    """The SVG logo as a PNG, for mail clients that do not render SVG.
+
+    Pure Python, because copier tasks run without Pillow: the letter comes from a 5x7 bitmap
+    font, and an initial the font lacks leaves the tile plain.
+    """
+    import struct
+    import zlib
+
+    background, foreground = (0x24, 0x90, 0xEF), (0xFF, 0xFF, 0xFF)
+    radius = size * 14 / 64
+    glyph = GLYPHS_5X7.get(initial, "").split()
+    cell = size // 12
+    left, top = (size - 5 * cell) // 2, (size - 7 * cell) // 2
+    samples = 4
+
+    rows = []
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            covered = 0
+            for sy in range(samples):
+                for sx in range(samples):
+                    px, py = x + (sx + 0.5) / samples, y + (sy + 0.5) / samples
+                    dx = max(radius - px, 0, px - (size - radius))
+                    dy = max(radius - py, 0, py - (size - radius))
+                    covered += dx * dx + dy * dy <= radius * radius
+            column, line = (x - left) // cell, (y - top) // cell
+            lit = bool(glyph) and 0 <= column < 5 and 0 <= line < 7 and glyph[line][column] == "1"
+            row += bytes(foreground if lit else background)
+            row.append(round(255 * covered / samples**2))
+        rows.append(bytes(row))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def ensure_logo_png(app_dir: Path, app_name: str, project_name: str) -> None:
+    """Ship `public/logo.png`: site_defaults puts it into the header of the account mails."""
+    public_dir = app_dir / "public"
+    logo = public_dir / "logo.png"
+    if not public_dir.is_dir() or logo.exists():
+        return
+
+    logo.write_bytes(logo_png(logo_initial(project_name, app_name)))
+    print(f"[scaffold] Created {logo}")
+
+
 def desk_hooks(app_name: str) -> str:
     """Hooks for site defaults, navigation trimming and desk JS — always enabled."""
     return (
         f'\n'
-        f'# Site defaults: favicon, default app, first day of week, email link login.\n'
+        f'# Site defaults: favicon, brand, account mails, default app, first day of week, email link login.\n'
         f'# Applied once on first migrate; see {app_name}.setup.site_defaults.\n'
         f'after_migrate = ["{app_name}.setup.site_defaults.apply_site_defaults"]\n'
         f'\n'
@@ -161,6 +260,7 @@ def main():
         found = [str(f) for f in indicators if f.exists()]
         ensure_default_module(app_dir, app_name, project_name)
         ensure_dock(app_dir, app_name, project_name)
+        ensure_logo_png(app_dir, app_name, project_name)
         hooks_py = app_dir / "hooks.py"
         if desk_scope and hooks_py.exists() and "desk_module_whitelist" not in hooks_py.read_text():
             print(f"[hint] feature_desk_scope is on, but {hooks_py} does not wire it yet. Add:")
@@ -217,7 +317,7 @@ def main():
     ensure_dock(app_dir, app_name, project_name)
 
     # {app_name}/public/logo.svg — referenced by add_to_apps_screen
-    initial = (project_name.strip()[:1] or app_name[:1]).upper()
+    initial = logo_initial(project_name, app_name)
     (app_dir / "public" / "logo.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
         '<rect width="64" height="64" rx="14" fill="#2490ef"/>'
@@ -225,6 +325,7 @@ def main():
         f'font-weight="600" fill="#fff" text-anchor="middle">{initial}</text>'
         '</svg>\n'
     )
+    ensure_logo_png(app_dir, app_name, project_name)
 
     # pyproject.toml — compatible with bench + setuptools
     Path("pyproject.toml").write_text(

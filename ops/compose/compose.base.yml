@@ -16,11 +16,13 @@ include:
 services:
   redis-cache:
     image: docker.io/redis:alpine
+    restart: unless-stopped
     profiles:
       - redis
 
   redis-queue:
     image: docker.io/redis:alpine
+    restart: unless-stopped
     profiles:
       - redis
 

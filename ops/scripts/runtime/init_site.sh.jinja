@@ -97,6 +97,21 @@ new_site() {
 	fi
 }
 
+migrate_site() {
+	local site_name="$1"
+
+	# Clear stale locks from previous (possibly failed) init runs
+	clear_document_locks "$site_name"
+
+	if [ "$DBMS" == "postgres" ]; then
+		bench --site "$site_name" pg-migrate --db-root-username $DB_SUPER_USER --db-root-password $DB_SUPER_USER_PW
+	else
+		bench --site "$site_name" migrate
+	fi
+
+	echo "Migration of $site_name completed."
+}
+
 echo "Using DBMS: $DBMS"
 
 # Wait for all external services (DB, Redis)
@@ -145,18 +160,16 @@ fi
 # absent here, which used to trigger exactly that doomed build.
 
 # Init site
-echo "Setting up site $IQ_SITE_NAME ..."
-# read "default_site" property from common_site_config.json
-# if var is not set already
+# An empty IQ_SITE_NAME (e.g. "IQ_SITE_NAME=" in the stage env file, which
+# overrides the shared .env) means: create nothing, only migrate the sites
+# listed in IQ_UPDATE_SITES.
 if [ -z "$IQ_SITE_NAME" ]; then
-	IQ_SITE_NAME=$(jq -r '.default_site' sites/common_site_config.json)
-fi
-
-if [ ! -d "sites/$IQ_SITE_NAME" ]; then
-	if [ -z "$IQ_SITE_NAME" ]; then
-		echo "IQ_SITE_NAME is empty. Please set it in .env"
-		exit 1
+	echo "IQ_SITE_NAME is empty: no site is created."
+	if [ -z "$IQ_UPDATE_SITES" ]; then
+		echo "WARNING: IQ_UPDATE_SITES is empty too, no site is migrated."
 	fi
+elif [ ! -d "sites/$IQ_SITE_NAME" ]; then
+	echo "Setting up site $IQ_SITE_NAME ..."
 
 	# Set Redis configuration before site creation/migration
 	# Only set default_site if none is configured yet (avoid overwriting on test site creation)
@@ -276,19 +289,28 @@ EOF
 		exit 1
 	fi
 else
-	# Site already exists - run migrations
 	echo "Site $IQ_SITE_NAME already exists. Running migrations..."
+	migrate_site "$IQ_SITE_NAME"
+fi
 
-	# Clear stale locks from previous (possibly failed) init runs
-	clear_document_locks "$IQ_SITE_NAME"
-
-	if [ "$DBMS" == "postgres" ]; then
-		bench --site $IQ_SITE_NAME pg-migrate --db-root-username $DB_SUPER_USER --db-root-password $DB_SUPER_USER_PW
+# IQ_UPDATE_SITES migrates further sites of this bench along with IQ_SITE_NAME:
+# "all" for every site in the volume, or a comma-separated list. Sites are only
+# migrated here, never created -- a listed site that is missing fails the init.
+if [ -n "$IQ_UPDATE_SITES" ]; then
+	if [ "$IQ_UPDATE_SITES" = "all" ]; then
+		EXTRA_SITES=$(cd sites && for f in */site_config.json; do [ -f "$f" ] && echo "${f%/site_config.json}"; done; true)
 	else
-		bench --site $IQ_SITE_NAME migrate
+		EXTRA_SITES=$(echo "$IQ_UPDATE_SITES" | tr ',' ' ')
 	fi
-
-	echo "Migration completed."
+	for extra_site in $EXTRA_SITES; do
+		[ "$extra_site" != "$IQ_SITE_NAME" ] || continue
+		if [ ! -f "sites/$extra_site/site_config.json" ]; then
+			echo "🛑 IQ_UPDATE_SITES lists $extra_site, but sites/$extra_site does not exist" >&2
+			exit 1
+		fi
+		echo "Running migrations for $extra_site ..."
+		migrate_site "$extra_site"
+	done
 fi
 
 # APP installs one single app, whatever the apps block says. An escape hatch
@@ -299,7 +321,7 @@ fi
 # the bench, not what belongs in this site: installing all of it would make
 # 'auto_install: false' meaningless and would pull every newly built app into
 # long-running sites on their next start.
-if [ -n "$APP" ] && [ "$APP" != "frappe" ] && [ "$APP" != "{{ app_name }}" ]; then
+if [ -n "$IQ_SITE_NAME" ] && [ -n "$APP" ] && [ "$APP" != "frappe" ] && [ "$APP" != "{{ app_name }}" ]; then
 	bench --site $IQ_SITE_NAME install-app "$APP"
 fi
 

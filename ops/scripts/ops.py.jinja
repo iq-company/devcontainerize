@@ -1241,6 +1241,9 @@ def _build_compose_cmd(stage: dict, compose_files: list, shared_env_file: Path, 
 @click.option("--only-rollback", is_flag=True, help="Rollback to previously tagged images")
 @click.option("--skip-backup", is_flag=True, help="Skip backup step during update")
 @click.option("--skip-maintenance", is_flag=True, help="Skip maintenance mode during update")
+@click.option("--sites", "update_sites", default=None,
+              help="Sites to migrate, back up etc.: 'all' or a comma-separated list "
+                   "(default: IQ_UPDATE_SITES, else IQ_SITE_NAME)")
 def stage_run(
     stage_name: str,
     detach: bool,
@@ -1254,6 +1257,7 @@ def stage_run(
     only_rollback: bool,
     skip_backup: bool,
     skip_maintenance: bool,
+    update_sites: str | None,
 ):
     """Start environment for a stage.
 
@@ -1320,6 +1324,8 @@ def stage_run(
     # Set environment for compose
     env = os.environ.copy()
     env["STAGE_ENV_FILE"] = env_file_name
+    if update_sites:
+        env["IQ_UPDATE_SITES"] = update_sites
 
     # Image priority: .env files > stages.yml > Docker Compose default
     # Check if IQ_IMAGE is defined in .env files (they have highest priority)
@@ -2201,8 +2207,12 @@ def _check_remote_config(runner, base_cmd: list, env: dict, shipped: set = None)
 @click.option("-v", "--volumes", is_flag=True,
               help="With --down: delete the volumes too (database and sites are gone)")
 @click.option("--skip-images", is_flag=True, help="Do not transfer images (they are already there)")
+@click.option("--sites", "update_sites", default=None,
+              help="Sites to migrate, back up etc.: 'all' or a comma-separated list "
+                   "(default: IQ_UPDATE_SITES on the node, else IQ_SITE_NAME)")
 def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
-           status: bool, logs: bool, down: bool, volumes: bool, skip_images: bool):
+           status: bool, logs: bool, down: bool, volumes: bool, skip_images: bool,
+           update_sites: str | None):
     """Deploy a stage to the node configured in ops/build/stages.yml.
 
     The client does the thinking, the node only runs containers: compose files
@@ -2382,6 +2392,8 @@ def deploy(stage_name: str, push_env: bool, init: bool, rollback: bool,
     env["STAGE_ENV_FILE"] = env_file_name
     env["IQ_IMAGE"] = iq_image
     env["IQ_IMAGE_TAG"] = iq_tag
+    if update_sites:
+        env["IQ_UPDATE_SITES"] = update_sites
 
     # Profiles: stages.yml first, then the env files, same precedence as a
     # local run. Passed only via COMPOSE_PROFILES because Compose v2 lets

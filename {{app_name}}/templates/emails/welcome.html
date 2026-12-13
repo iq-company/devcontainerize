@@ -1,0 +1,11 @@
+{% set site_link = "<a href='" + site_url + "'>" + site_url + "</a>" %}
+<h1 class="email-title">{{ _("Welcome to {0}").format(app_name) }}</h1>
+<div class="email-body">
+	<p>{{ _("Hi {0}, an account has been created for you at {1}. Before you can log in, you'll need to set your password.").format(first_name | e, site_link) }}</p>
+	<p>{{ _("Your login ID is:") }} {{ user }}</p>
+	<p>
+		<a class="email-btn email-btn-primary" href="{{ link }}">{{ _("Complete registration") }}</a>
+	</p>
+	<p>{{ _("Or copy and paste:") }}<br><a href="{{ link }}">{{ link }}</a></p>
+	<p>{{ _("If you weren't expecting this account, you can safely ignore this email.") }}</p>
+</div>

@@ -1,8 +1,9 @@
 """Settings that belong to Frappe but describe a {{ app_name }} site.
 
-The favicon, where a login lands, which day a week starts on and whether email-link login is
-offered are all framework settings whose defaults are written for a multi-app site.  On a site
-that runs this one app they are overridden once and then left alone.
+The favicon, the brand name and logo, the account mails, where a login lands, which day a week
+starts on and whether email-link login is offered are all framework settings whose defaults are
+written for a multi-app site.  On a site that runs this one app they are overridden once and then
+left alone.
 
 Each setting is applied exactly once and recorded with a marker in the Defaults table.  A user
 who later changes a setting in System Settings keeps their choice — the marker prevents a
@@ -11,7 +12,33 @@ re-application on every migrate.
 
 import frappe
 
+from {{ app_name }}.hooks import app_title
+
 FAVICON = "/assets/{{ app_name }}/logo.svg"
+# PNG, not the SVG: many mail clients do not render SVG.
+APP_LOGO = "/assets/{{ app_name }}/logo.png"
+
+# The mails a user gets about their own account. The framework's built-in ones greet with
+# "Welcome to Frappe" and sign with the framework's wordmark. Each entry is an Email Template
+# this app ships, and the System Settings field that makes the framework use it.
+#
+# The body is rendered with the arguments `User.send_login_mail` passes: `first_name`, `user`,
+# `link`, `site_url`, plus `app_name` for the welcome and `expiry_minutes` for the reset. The
+# strings are the framework's own, so its translations apply unchanged.
+ACCOUNT_EMAILS = [
+	{
+		"name": "{{ project_name }} Welcome",
+		"setting": "welcome_email_template",
+		"subject": '{% raw %}{{ _("Welcome to {0}").format(app_name) }}{% endraw %}',
+		"file": "welcome.html",
+	},
+	{
+		"name": "{{ project_name }} Password Reset",
+		"setting": "reset_password_template",
+		"subject": '{% raw %}{{ _("Password Reset") }}{% endraw %}',
+		"file": "password_reset.html",
+	},
+]
 
 # Monday.  The framework ships Sunday; ``Monday`` is the ISO/EU default.
 FIRST_DAY_OF_THE_WEEK = "Monday"
@@ -21,6 +48,9 @@ def apply_site_defaults() -> None:
 	"""Set what has not been set yet.  Called from ``after_migrate``."""
 	applied = [
 		once("favicon", set_favicon),
+		once("app_name", set_app_name),
+		once("app_logo", set_app_logo),
+		once("account_emails", set_account_emails),
 		once("default_app", set_default_app),
 		once("first_day_of_the_week", set_first_day_of_the_week),
 		once("login_with_email_link", disable_email_link_login),
@@ -55,6 +85,57 @@ def set_favicon() -> None:
 		return
 
 	frappe.db.set_single_value("Website Settings", "favicon", FAVICON)
+
+
+def set_app_name() -> None:
+	"""The site calls itself by this app's name rather than the framework's.
+
+	`get_brand_name` reads it for every mail the framework sends -- the welcome mail falls back to
+	"Frappe" without it -- and the login page and the browser tab read it too. A new site already
+	carries "Frappe" there, which is the framework's placeholder and is replaced; any other name
+	somebody put there is kept, for the same reason as the favicon.
+	"""
+	if frappe.db.get_single_value("Website Settings", "app_name") not in (None, "", "Frappe"):
+		return
+
+	frappe.db.set_single_value("Website Settings", "app_name", app_title)
+
+
+def set_app_logo() -> None:
+	"""Mails carry this app's logo in their header.
+
+	`get_brand_logo` reads it from Website Settings and knows nothing of the `app_logo_url` hook,
+	which the login page and the desk fall back to on their own. A logo somebody else put there is
+	kept, for the same reason as the favicon.
+	"""
+	if frappe.db.get_single_value("Website Settings", "app_logo"):
+		return
+
+	frappe.db.set_single_value("Website Settings", "app_logo", APP_LOGO)
+
+
+def set_account_emails() -> None:
+	"""Create the account mails and point System Settings at them.
+
+	A template that exists already is not overwritten, and a setting that names another template
+	is not changed: either is somebody's edit, made after the site was set up.
+	"""
+	for email in ACCOUNT_EMAILS:
+		if not frappe.db.exists("Email Template", email["name"]):
+			frappe.get_doc(
+				{
+					"doctype": "Email Template",
+					"name": email["name"],
+					"subject": email["subject"],
+					"use_html": 1,
+					"response_html": frappe.read_file(
+						frappe.get_app_path("{{ app_name }}", "templates", "emails", email["file"])
+					),
+				}
+			).insert(ignore_permissions=True)
+
+		if not frappe.db.get_single_value("System Settings", email["setting"]):
+			frappe.db.set_single_value("System Settings", email["setting"], email["name"])
 
 
 def set_system_setting(fieldname: str, value) -> None:
