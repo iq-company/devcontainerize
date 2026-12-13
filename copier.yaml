@@ -65,6 +65,11 @@ keep_languages:
   default: "de en-GB en-US"
   help: "Space-separated language codes to keep (EN is always available as source language)"
 
+time_zone:
+  type: str
+  default: "Europe/Berlin"
+  help: "Time zone a new site starts with (System Settings); unset, Frappe assumes Asia/Kolkata"
+
 default_variant:
   type: str
   choices:
