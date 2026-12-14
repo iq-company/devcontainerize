@@ -83,6 +83,9 @@
 			header_up X-Frappe-Site-Name {frappe_site}
 			header_down Cache-Control "public, max-age=31536000, immutable"
 			import asset_errors_no_store
+			transport http {
+				keepalive {$PROXY_KEEPALIVE:30s}
+			}
 		}
 	}
 
@@ -98,6 +101,9 @@
 			header_up X-Frappe-Site-Name {frappe_site}
 			header_down Cache-Control "public, max-age=0, s-maxage={$ASSETS_PROXY_MAX_AGE:300}"
 			import asset_errors_no_store
+			transport http {
+				keepalive {$PROXY_KEEPALIVE:30s}
+			}
 		}
 	}
 
@@ -130,6 +136,10 @@
 				header_up X-Use-X-Accel-Redirect True
 				transport http {
 					read_timeout {$PROXY_READ_TIMEOUT:120}s
+					# Idle connections to gunicorn are dropped before gunicorn drops them
+					# (gunicorn.conf.py: keepalive, 75s), so a request never goes out on
+					# one that is already closed on the other end.
+					keepalive {$PROXY_KEEPALIVE:30s}
 				}
 
 				# Private files: Frappe checks permissions, then answers with X-Accel-Redirect:
