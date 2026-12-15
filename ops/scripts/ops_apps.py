@@ -240,9 +240,10 @@ def devcontainer_override(apps: list, app_root: Path, main_app: str,
     is therefore always written, even when it only carries the explanation.
     """
     mounts = []
-    # Compose resolves relative paths against the directory of the file that
-    # declares them, which is .devcontainer/.
-    base = app_root / ".devcontainer"
+    # Compose resolves relative paths against the project directory — the
+    # directory of the first file in devcontainer.json's dockerComposeFile
+    # (ops/compose/), not the directory of the file that declares them.
+    base = app_root / "ops" / "compose"
     for app in devcontainer_apps(apps, main_app):
         try:
             source = Path(_relative_to(app["path"], base))
