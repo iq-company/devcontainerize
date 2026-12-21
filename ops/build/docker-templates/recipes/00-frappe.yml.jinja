@@ -84,7 +84,36 @@ recipes:
       apk add --no-cache \
           git jq vim gcc musl-dev bzip2-dev cmake libtool m4 automake \
           make wget readline-dev zlib-dev openssl-dev \
-          linux-headers libffi-dev flock
+          linux-headers libffi-dev flock sqlite-dev
+
+  # --- Flow dependencies without musl wheels ---
+  # frappe.flow uses sqlite_vec unconditionally (frappe/flow/knowledge/store.py)
+  # PyPI has no musllinux wheel, hence the source build plus a
+  # shim module that mirrors the package API (load/serialize_float32).
+  # Runs as root, so the result is handed back to the bench user explicitly.
+  install_flow_deps:
+    debian: |
+      echo "Debian uses the sqlite-vec wheel"
+    alpine: |
+      vec_version=0.1.7-alpha.2; \
+      vec_work=$(mktemp -d); \
+      wget -qO "${vec_work}/amalgamation.tar.gz" \
+          "https://github.com/asg017/sqlite-vec/releases/download/v${vec_version}/sqlite-vec-${vec_version}-amalgamation.tar.gz"; \
+      tar xzf "${vec_work}/amalgamation.tar.gz" -C "${vec_work}"; \
+      vec_target=$(/home/${IMAGE_USER}/bench/env/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/sqlite_vec; \
+      mkdir -p "${vec_target}"; \
+      gcc -O2 -fPIC -shared -std=gnu11 -D_DEFAULT_SOURCE -include sys/types.h \
+          -I"${vec_work}" "${vec_work}/sqlite-vec.c" -o "${vec_target}/vec0.so" -lm; \
+      printf '%s\n' \
+          'import os, sqlite3, struct' \
+          '__version__ = "0.1.7a2"' \
+          'def loadable_path(): return os.path.normpath(os.path.join(os.path.dirname(__file__), "vec0"))' \
+          'def load(conn): conn.load_extension(loadable_path())' \
+          'def serialize_float32(v): return struct.pack("%df" % len(v), *v)' \
+          'def serialize_int8(v): return struct.pack("%db" % len(v), *v)' \
+          > "${vec_target}/__init__.py"; \
+      chown -R ${IMAGE_USER}:${IMAGE_GROUP} "${vec_target}"; \
+      rm -rf "${vec_work}"
 
   # --- Setup bench apps ---
   # NOTE: Use single quotes for variables here! This recipe is inserted inside

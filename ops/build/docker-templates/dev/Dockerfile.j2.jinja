@@ -85,6 +85,8 @@ RUN set -ex; \
         {{ recipe_raw("setup_bench_apps") }}; \
         /home/${IMAGE_USER}/bench/env/bin/pip install --no-cache-dir --no-deps frappe-bench; \
         {{ recipe_raw("cleanup_frappe") }}"; \
+    # Flow deps without musl wheels - runs as root, outside the su -c quoting
+    {{ recipe_raw("install_flow_deps") }}; \
     # Docker patches (branding, etc.) - runs as root
     {{ recipe_raw("run_docker_patches") }}; \
     # Clean up system-level Python packages (frappe-bench only needed for bench init)
