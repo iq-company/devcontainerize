@@ -60,6 +60,37 @@ site_name:
   default: "{{ app_name }}.local"
   help: "Default domain name used by the devcontainer site"
 
+dev_web_port:
+  type: int
+  default: 8000
+  help: "Devcontainer port of the web application (bench serve); change it to run several devcontainers side by side"
+  validator: >-
+    {% if not (1024 <= dev_web_port <= 65535) %}
+    Port must be between 1024 and 65535
+    {% endif %}
+
+dev_socketio_port:
+  type: int
+  default: "{{ dev_web_port + 1000 }}"
+  help: "Devcontainer port of SocketIO (the browser connects to it directly)"
+  validator: >-
+    {% if not (1024 <= dev_socketio_port <= 65535) %}
+    Port must be between 1024 and 65535
+    {% elif dev_socketio_port == dev_web_port %}
+    SocketIO port must differ from the web port
+    {% endif %}
+
+dev_docs_port:
+  type: int
+  default: 8020
+  help: "Devcontainer port of the docs preview (bench mkdocs-serve)"
+  validator: >-
+    {% if not (1024 <= dev_docs_port <= 65535) %}
+    Port must be between 1024 and 65535
+    {% elif dev_docs_port in [dev_web_port, dev_socketio_port] %}
+    Docs port must differ from the web and SocketIO ports
+    {% endif %}
+
 keep_languages:
   type: str
   default: "de en-GB en-US"

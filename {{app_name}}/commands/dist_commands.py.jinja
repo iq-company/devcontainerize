@@ -40,7 +40,7 @@ def main_app() -> str:
 
 
 {%- if feature_mkdocs %}
-MKDOCS_PORT = 8020  # forwarded by .devcontainer/devcontainer.json
+MKDOCS_PORT = {{ dev_docs_port }}  # forwarded by .devcontainer/devcontainer.json
 
 
 def mkdocs_dir():

@@ -57,9 +57,17 @@ bench setup requirements --node
 echo "Building assets..."
 bench build
 
+# --- Ports ---
+# The image bakes 8000/9000 into common_site_config and init_site.sh only writes
+# socketio_port when it creates the site, so an existing sites volume keeps the
+# old values. socketio.js and every get_url() link read them from there, so they
+# have to match the Procfile on every start.
+bench set-config -gp webserver_port {{ dev_web_port }}
+bench set-config -gp socketio_port "${SOCKETIO_PORT:-{{ dev_socketio_port }}}"
+
 # --- Start bench ---
 (bench start -p .devcontainer/honcho/Procfile &)
-wait-for-it localhost:8000
+wait-for-it localhost:{{ dev_web_port }}
 # Banner from the CHECKOUT, not /usr/local/bin: it is pure dev UX and must be
 # current even when this container still runs an older image -- that is the
 # very situation its staleness warning exists for.

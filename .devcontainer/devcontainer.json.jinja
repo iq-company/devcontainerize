@@ -34,21 +34,21 @@
 		"./compose.dev.local-apps.yml"
 	],
 	"service": "app",
-	"forwardPorts": [8000, 9000{% if feature_mkdocs %}, 8020{% endif %}],
+	"forwardPorts": [{{ dev_web_port }}, {{ dev_socketio_port }}{% if feature_mkdocs %}, {{ dev_docs_port }}{% endif %}],
 	"portsAttributes": {
-		"8000": {
+		"{{ dev_web_port }}": {
 			"label": "Web Application",
 			"onAutoForward": "openBrowser",
 			"requireLocalPort": true
 		},
-		"9000": {
+		"{{ dev_socketio_port }}": {
 			"label": "SocketIO",
 			"onAutoForward": "silent",
 			// the browser connects to exactly this port (socketio_port); a stale
 			// forward from another window must fail loudly, not silently
 			"requireLocalPort": true
 		}{% if feature_mkdocs %},
-		"8020": {
+		"{{ dev_docs_port }}": {
 			"label": "Docs (bench mkdocs-serve)",
 			"onAutoForward": "openBrowser"
 		}{% endif %}

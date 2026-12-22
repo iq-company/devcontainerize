@@ -18,15 +18,15 @@ fi
 
 echo -e '\n'
 
-# VSCode Dev Containers forwards container port 8000 via forwardPorts
+# VSCode Dev Containers forwards container port {{ dev_web_port }} via forwardPorts
 echo -e "${IQ_BRAND_NAME:-{{ project_name }}} is now reachable on:"
-echo -e "\thttp://localhost:8000/app"
+echo -e "\thttp://localhost:{{ dev_web_port }}/app"
 echo -e "\t(initial User: Administrator  PW: ${IQ_ADMIN_PW:-admin})"
 
 echo -e "\nAdditional services:"
 {% if feature_mkdocs -%}
 if [ -f "/home/${IMAGE_USER:-{{ image_user }}}/bench/apps/{{ app_name }}/{{ app_name }}/mkdocs/mkdocs.yml" ]; then
-	echo -e "\t- Documentation: http://localhost:8020 (start with 'bench mkdocs-serve' or Task 'Docs: Start hot-reloading Service')"
+	echo -e "\t- Documentation: http://localhost:{{ dev_docs_port }} (start with 'bench mkdocs-serve' or Task 'Docs: Start hot-reloading Service')"
 fi
 {% endif %}
 

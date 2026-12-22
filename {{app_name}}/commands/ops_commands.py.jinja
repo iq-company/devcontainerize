@@ -206,7 +206,9 @@ def _create_test_site(test_site: str, dbms: str = "postgres") -> bool:
         "DB_PASSWORD": "",
         "REDIS_CACHE": "redis-cache:6379",
         "REDIS_QUEUE": "redis-queue:6379",
-        "SOCKETIO_PORT": "9000",
+        # init_site.sh writes this into the shared common_site_config, so a
+        # hardcoded value would move the running dev socketio off its port
+        "SOCKETIO_PORT": os.environ.get("SOCKETIO_PORT", "{{ dev_socketio_port }}"),
         "IMAGE_USER": os.environ.get("IMAGE_USER", "{{ image_user }}"),
     }
 

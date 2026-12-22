@@ -7,10 +7,10 @@ The docs are a [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) p
 
 | Task | Command | VS Code Task |
 |------|---------|--------------|
-| Preview with hot reload | `bench mkdocs-serve` → <http://localhost:8020> | Docs: Start hot-reloading Service |
+| Preview with hot reload | `bench mkdocs-serve` → <http://localhost:{{ dev_docs_port }}> | Docs: Start hot-reloading Service |
 | Static build | `bench mkdocs-build` → `{{ app_name }}/mkdocs/dist/` | Docs: Build Docs |
 
-Use `bench mkdocs-serve --port <port>` if 8020 is taken. The devcontainer only forwards 8020
+Use `bench mkdocs-serve --port <port>` if {{ dev_docs_port }} is taken. The devcontainer only forwards {{ dev_docs_port }}
 automatically; forward another port in the editor's Ports view.
 
 Images from `{{ app_name }}/public/images/` are available to the build under

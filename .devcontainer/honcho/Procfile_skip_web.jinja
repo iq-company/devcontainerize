@@ -1,4 +1,4 @@
-web: bench serve --port 8000 1>> logs/web.log 2>> logs/web.error.log
+# web: bench serve --port {{ dev_web_port }}
 
 socketio: node apps/frappe/socketio.js 1>> logs/socketio.log 2>> logs/socketio.error.log
 

@@ -325,6 +325,13 @@ app/
 | `image_user` | string | `frappe` | Docker container user |
 | `image_group` | string | `frappe` | Docker container group |
 | `site_name` | string | `app_name.local` | Development site domain |
+| `dev_web_port` | int | `8000` | Devcontainer port of `bench serve` (forwarded, Procfile, debug config) |
+| `dev_socketio_port` | int | `dev_web_port + 1000` | Devcontainer SocketIO port (`SOCKETIO_PORT` in `.env.dev`, `socketio_port` in common_site_config) |
+| `dev_docs_port` | int | `8020` | Devcontainer port of `bench mkdocs-serve` |
+
+The dev ports only matter for the devcontainer, so several projects can run side by side
+(e.g. `8005`/`9005`). Production stages keep the container-internal ports 8000/9000
+behind Caddy and are published via `FRONTEND_PORT`.
 
 ### Frappe version-16
 
