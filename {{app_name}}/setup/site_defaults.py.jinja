@@ -77,6 +77,7 @@ def apply_site_defaults() -> None:
 		once("default_app", set_default_app),
 		once("system_settings", set_system_settings),
 		once("login_with_email_link", disable_email_link_login),
+		leave_setup_wizard(),
 	]
 
 	if any(applied):
@@ -181,6 +182,29 @@ def set_default_app() -> None:
 	apps-screen route instead (see ``frappe.apps`` and the route in ``hooks.add_to_apps_screen``).
 	"""
 	set_system_setting("default_app", "{{ app_name }}")
+
+
+def leave_setup_wizard() -> bool:
+	"""Land a login on a workspace rather than on the setup wizard.
+
+	``frappe.utils.install`` points a new site at the wizard and only the wizard's last step
+	points it away again, which a site created with ``bench new-site`` never reaches although it
+	counts as set up.  The two then contradict each other and the desk never settles: it routes
+	to the wizard, the wizard sees a finished setup and sends the browser back to the desk.
+
+	Checked rather than marked with ``once``: the contradiction is a state, and it returns
+	whenever the framework writes the landing page again.
+	"""
+	if not frappe.is_setup_complete():
+		return False
+
+	if frappe.db.get_default("desktop:home_page") != "setup-wizard":
+		return False
+
+	# What the wizard's last step writes.
+	frappe.db.set_default("desktop:home_page", "workspace")
+
+	return True
 
 
 def set_system_settings() -> None:
